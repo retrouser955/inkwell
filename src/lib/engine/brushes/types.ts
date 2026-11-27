@@ -23,6 +23,8 @@ export interface BrushTip {
   roundness: number;
   /** Tip angle in degrees. */
   angle: number;
+  /** Stable seed for procedural tip shapes. */
+  seed: number;
 }
 
 export interface BrushSizeRange {

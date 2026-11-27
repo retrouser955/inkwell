@@ -1,10 +1,15 @@
-import type { BrushPreset, PressureCurve } from "./brushes/types";
+import { mulberry32 } from "./brushes/random";
+import { getTipMask, getTintedTip, type TipMask } from "./brushes/tips";
+import type {
+  BrushPreset,
+  PressureCurve,
+  TipKind,
+} from "./brushes/types";
 import type { Document } from "./document";
 import type { History, Rect } from "./history";
 
 export type BrushMode = "brush" | "eraser";
 
-const TIP_PADDING = 2;
 const MIN_STAMP_SIZE = 0.5;
 const MIN_SPACING = 0.5;
 const FOLLOW_ANGLE_SMOOTHING = 0.2;
@@ -23,12 +28,15 @@ export class BrushEngine {
   private readonly onChange: () => void;
   private readonly strokeContext: OffscreenCanvasRenderingContext2D;
 
-  private tipCanvas: OffscreenCanvas | null = null;
+  private tipMask: TipMask | null = null;
+  private tipMaskKind: TipKind | null = null;
+  private tipMaskSize = -1;
+  private tipMaskHardness = -1;
+  private tipMaskRoundness = -1;
+  private tipMaskSeed = -1;
   private tintCanvas: OffscreenCanvas | null = null;
-  private tintContext: OffscreenCanvasRenderingContext2D | null = null;
-  private tipBaseSize = 0;
-  private tipHardness = -1;
-  private tintColor: string | null = null;
+  private tintCanvasMask: TipMask | null = null;
+  private tintCanvasColor = "";
 
   private active = false;
   private smoothedDocX = 0;
@@ -309,16 +317,15 @@ export class BrushEngine {
   ): void {
     this.ensureTip();
 
-    const tip = this.tipCanvas;
-    const tint = this.tintCanvas;
-    const tintContext = this.tintContext;
-    if (!tip || !tint || !tintContext || this.tipBaseSize <= 0) return;
+    const mask = this.tipMask;
+    if (!mask) return;
 
-    this.tintTip(tip, tint, tintContext);
+    const tint = this.tintedTip(mask);
 
     const dynamics = this.preset.dynamics;
     const effectiveSize = this.effectiveSize(pressure, tiltX, tiltY);
     const rotation = this.stampAngle();
+    const roundness = clamp(this.preset.tip.roundness, 0.05, 1);
 
     let stampDocX = docX;
     let stampDocY = docY;
@@ -332,18 +339,19 @@ export class BrushEngine {
 
     this.expandDirtyBounds(stampDocX, stampDocY, effectiveSize);
 
-    const scale = effectiveSize / this.tipBaseSize;
-    const drawSize = tint.width * scale;
+    const scale = effectiveSize / mask.size;
+    const drawHeight = tint.height * scale;
+    const drawWidth = drawHeight * roundness;
     const context = this.strokeContext;
 
     context.globalAlpha = this.effectiveFlow(pressure);
     if (rotation === 0) {
       context.drawImage(
         tint,
-        stampDocX - drawSize * 0.5,
-        stampDocY - drawSize * 0.5,
-        drawSize,
-        drawSize,
+        stampDocX - drawWidth * 0.5,
+        stampDocY - drawHeight * 0.5,
+        drawWidth,
+        drawHeight,
       );
     } else {
       context.save();
@@ -351,84 +359,58 @@ export class BrushEngine {
       context.rotate(rotation);
       context.drawImage(
         tint,
-        -drawSize * 0.5,
-        -drawSize * 0.5,
-        drawSize,
-        drawSize,
+        -drawWidth * 0.5,
+        -drawHeight * 0.5,
+        drawWidth,
+        drawHeight,
       );
       context.restore();
     }
     context.globalAlpha = 1;
   }
 
-  private tintTip(
-    tip: OffscreenCanvas,
-    tint: OffscreenCanvas,
-    tintContext: OffscreenCanvasRenderingContext2D,
-  ): void {
-    if (this.tintColor === this.color) return;
+  private tintedTip(mask: TipMask): OffscreenCanvas {
+    if (
+      this.tintCanvas &&
+      this.tintCanvasMask === mask &&
+      this.tintCanvasColor === this.color
+    ) {
+      return this.tintCanvas;
+    }
 
-    tintContext.globalCompositeOperation = "source-over";
-    tintContext.clearRect(0, 0, tint.width, tint.height);
-    tintContext.drawImage(tip, 0, 0);
-    tintContext.globalCompositeOperation = "source-in";
-    tintContext.fillStyle = this.color;
-    tintContext.fillRect(0, 0, tint.width, tint.height);
-    tintContext.globalCompositeOperation = "source-over";
-    this.tintColor = this.color;
+    const tinted = getTintedTip(mask, this.color);
+    this.tintCanvas = tinted;
+    this.tintCanvasMask = mask;
+    this.tintCanvasColor = this.color;
+    return tinted;
   }
 
   private ensureTip(): void {
-    const size = Math.max(1, this.size);
-    const hardness = clamp01(this.preset.tip.hardness);
+    const tip = this.preset.tip;
+
     if (
-      this.tipCanvas &&
-      this.tipBaseSize === size &&
-      this.tipHardness === hardness
+      this.tipMask &&
+      this.tipMaskKind === tip.kind &&
+      this.tipMaskSize === this.size &&
+      this.tipMaskHardness === tip.hardness &&
+      this.tipMaskRoundness === tip.roundness &&
+      this.tipMaskSeed === tip.seed
     ) {
       return;
     }
 
-    const diameter = Math.max(1, Math.ceil(size));
-    const dimension = diameter + TIP_PADDING * 2;
-    const canvas = new OffscreenCanvas(dimension, dimension);
-    const context = canvas.getContext("2d");
-    if (!context) return;
-
-    const center = dimension * 0.5;
-    const radius = diameter * 0.5;
-
-    if (hardness >= 0.995) {
-      context.fillStyle = "#ffffff";
-      context.beginPath();
-      context.arc(center, center, Math.max(0.5, radius - 0.5), 0, Math.PI * 2);
-      context.fill();
-    } else {
-      const gradient = context.createRadialGradient(
-        center,
-        center,
-        0,
-        center,
-        center,
-        radius,
-      );
-      gradient.addColorStop(0, "rgba(255, 255, 255, 1)");
-      gradient.addColorStop(
-        Math.max(0.001, Math.min(0.999, hardness)),
-        "rgba(255, 255, 255, 1)",
-      );
-      gradient.addColorStop(1, "rgba(255, 255, 255, 0)");
-      context.fillStyle = gradient;
-      context.fillRect(0, 0, dimension, dimension);
-    }
-
-    this.tipCanvas = canvas;
-    this.tipBaseSize = size;
-    this.tipHardness = hardness;
-
-    this.tintCanvas = new OffscreenCanvas(dimension, dimension);
-    this.tintContext = this.tintCanvas.getContext("2d");
-    this.tintColor = null;
+    this.tipMask = getTipMask(
+      tip.kind,
+      this.size,
+      tip.hardness,
+      tip.roundness,
+      tip.seed,
+    );
+    this.tipMaskKind = tip.kind;
+    this.tipMaskSize = this.size;
+    this.tipMaskHardness = tip.hardness;
+    this.tipMaskRoundness = tip.roundness;
+    this.tipMaskSeed = tip.seed;
   }
 
   private expandDirtyBounds(
@@ -594,18 +576,6 @@ function curvePressure(curve: PressureCurve, pressure: number): number {
     case "linear":
       return pressure;
   }
-}
-
-function mulberry32(seed: number): () => number {
-  let state = seed >>> 0;
-
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let value = state;
-    value = Math.imul(value ^ (value >>> 15), value | 1);
-    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
-    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
-  };
 }
 
 function clamp(value: number, min: number, max: number): number {

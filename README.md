@@ -11,7 +11,8 @@ Android tablets.
 - Viewport pan, 0.1x–32x zoom, rotation, fit-to-window, and pixelated
   magnification above 2x.
 - Stamp-based pressure brush driven by data-driven brush presets, with smoothed
-  input, cached soft tip, eraser mode, and an in-progress stroke buffer.
+  input, procedural round/flat/bristle/chalk/splatter tips, eraser mode, and an
+  in-progress stroke buffer.
 - Undo/redo with dirty-rectangle snapshots, capped at 50 entries or 200 MB.
 - Minimal UI: translucent top bar (brush/eraser, undo, redo, color), vertical
   size and opacity sliders, HSV color picker, and a brush-size cursor.
@@ -104,7 +105,7 @@ lockfile integrity command.
   touch. The native pointer is hidden over the canvas so the ring replaces it.
 - Brush behavior is data: `BrushPreset` objects live in
   `src/lib/engine/brushes/presets.ts`, and the engine reads only the active
-  preset plus the user's size, opacity, and color. `Round Pen` is the only
+  preset plus the user's size, opacity, and color. `Round Pen` is the default
   preset and reproduces the previous brush exactly.
 - Round Pen details: round tip with 0.8 hardness, 10% spacing, linear
   pressure-to-size from 0.2 to 1, linear pressure-to-opacity from 0.5 to 1,
@@ -119,8 +120,23 @@ lockfile integrity command.
   tilt magnitude is normalized from 0 to 90 degrees. 0 disables it.
 - Every stroke reseeds a mulberry32 PRNG once at pointerdown, so jitter and
   scatter are deterministic for that stroke.
-- Non-round tip kinds still render as round until procedural tips are added.
-- The tinted tip canvas is cached per color and tip build instead of being
-  retinted on every stamp.
+- Tip masks are generated procedurally in `src/lib/engine/brushes/tips.ts` at a
+  bucketed resolution (8–512 px) and cached by kind, size bucket, hardness,
+  roundness, and seed, with an LRU cap of 32 masks. `BrushTip.seed` gives each
+  preset a stable texture.
+- Tip kinds: round uses a radial hardness gradient; flat reuses the hard round
+  footprint and becomes an ellipse through roundness scaling; bristle draws
+  30–80 seeded hairs in a disc; chalk multiplies the round alpha mask by
+  4-octave value-noise for ragged edges and speckle; splatter draws 10–32
+  seeded dots of varied size.
+- Roundness is applied as a width scale while stamping. This keeps masks
+  circular and lets the same mask rotate cleanly for flat, fan, and other
+  tips. Rotation uses the tip angle plus the dynamics angle.
+- Tinted tips are cached by mask key and color with an LRU cap of 32 entries.
+  The engine also keeps the last tint to avoid building cache keys per stamp.
+- Five temporary test presets (`test-round`, `test-flat`, `test-bristle`,
+  `test-chalk`, `test-splatter`) exist for tablet checks one tip kind each.
+  They are not the default; switch `activeBrushId` to test them until a brush
+  picker exists.
 - `activeBrushId` lives in tool state. The UI sliders still drive the user size
   and opacity on top of the active preset.
