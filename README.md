@@ -10,8 +10,8 @@ Android tablets.
   drawing layer.
 - Viewport pan, 0.1x–32x zoom, rotation, fit-to-window, and pixelated
   magnification above 2x.
-- Stamp-based pressure brush with smoothed input, cached soft tip, eraser mode,
-  and an in-progress stroke buffer.
+- Stamp-based pressure brush driven by data-driven brush presets, with smoothed
+  input, cached soft tip, eraser mode, and an in-progress stroke buffer.
 - Undo/redo with dirty-rectangle snapshots, capped at 50 entries or 200 MB.
 - Minimal UI: translucent top bar (brush/eraser, undo, redo, color), vertical
   size and opacity sliders, HSV color picker, and a brush-size cursor.
@@ -102,3 +102,25 @@ lockfile integrity command.
   slider hit areas, and color popover opt back in individually.
 - The brush cursor appears for pen hover and mouse movement and is hidden for
   touch. The native pointer is hidden over the canvas so the ring replaces it.
+- Brush behavior is data: `BrushPreset` objects live in
+  `src/lib/engine/brushes/presets.ts`, and the engine reads only the active
+  preset plus the user's size, opacity, and color. `Round Pen` is the only
+  preset and reproduces the previous brush exactly.
+- Round Pen details: round tip with 0.8 hardness, 10% spacing, linear
+  pressure-to-size from 0.2 to 1, linear pressure-to-opacity from 0.5 to 1,
+  flow 1, and 0.4 smoothing.
+- Jitter reduces values: `sizeJitter` and `opacityJitter` multiply by
+  `1 - jitter * rand()`, and `angleJitter` deviates by up to
+  `jitter * 180` degrees. `scatter` offsets each stamp by up to
+  `scatter * size` in a random direction.
+- `rotateMode` `fixed` uses the tip angle, `follow` uses the stroke direction
+  smoothed at 0.2 per stamp, and `random` picks a new angle per stamp.
+- `tiltToSize` multiplies stamp size by `1 + tiltToSize * tiltMagnitude`, where
+  tilt magnitude is normalized from 0 to 90 degrees. 0 disables it.
+- Every stroke reseeds a mulberry32 PRNG once at pointerdown, so jitter and
+  scatter are deterministic for that stroke.
+- Non-round tip kinds still render as round until procedural tips are added.
+- The tinted tip canvas is cached per color and tip build instead of being
+  retinted on every stamp.
+- `activeBrushId` lives in tool state. The UI sliders still drive the user size
+  and opacity on top of the active preset.

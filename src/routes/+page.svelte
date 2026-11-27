@@ -1,9 +1,7 @@
 <script lang="ts">
-  import {
-    BrushEngine,
-    DEFAULT_BRUSH_SETTINGS,
-    type BrushSettings,
-  } from "$lib/engine/brush";
+  import { untrack } from "svelte";
+  import { BrushEngine } from "$lib/engine/brush";
+  import { getBrushPreset } from "$lib/engine/brushes/presets";
   import { Document } from "$lib/engine/document";
   import { History } from "$lib/engine/history";
   import { ViewportInput } from "$lib/engine/input";
@@ -26,7 +24,7 @@
     visible: false,
   });
 
-  const brushSettings: BrushSettings = { ...DEFAULT_BRUSH_SETTINGS };
+  const activeBrush = $derived(getBrushPreset(tools.activeBrushId));
 
   let cursorDiameter = $derived(
     Math.max(2, tools.size * viewportZoom),
@@ -66,7 +64,7 @@
 
     const brush = new BrushEngine(
       inkDocument,
-      brushSettings,
+      untrack(() => getBrushPreset(tools.activeBrushId)),
       historyManager,
       () => renderer.markDirty(),
     );
@@ -133,11 +131,11 @@
   });
 
   $effect(() => {
-    brushSettings.size = tools.size;
-    brushSettings.opacity = tools.opacity;
-
     const engine = brushEngine;
     if (engine) {
+      engine.preset = activeBrush;
+      engine.size = tools.size;
+      engine.opacity = tools.opacity;
       engine.color = tools.color;
       engine.mode = tools.tool;
     }

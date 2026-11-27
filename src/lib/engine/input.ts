@@ -345,6 +345,8 @@ export class ViewportInput {
       docPoint.docX,
       docPoint.docY,
       isPen ? clamp01(event.pressure) : MOUSE_PRESSURE,
+      isPen ? event.tiltX : 0,
+      isPen ? event.tiltY : 0,
     );
     event.preventDefault();
   }
@@ -369,6 +371,8 @@ export class ViewportInput {
       docPoint.docX,
       docPoint.docY,
       isPen ? clamp01(event.pressure) : MOUSE_PRESSURE,
+      isPen ? event.tiltX : 0,
+      isPen ? event.tiltY : 0,
     );
   }
 
