@@ -8,6 +8,7 @@
   import { Canvas2DRenderer } from "$lib/engine/renderer";
   import { Viewport } from "$lib/engine/viewport";
   import { tools } from "$lib/state/tools.svelte";
+  import { layers } from "$lib/state/layers.svelte";
   import BrushCursor from "$lib/ui/BrushCursor.svelte";
   import Toast from "$lib/ui/Toast.svelte";
   import ToolSliders from "$lib/ui/ToolSliders.svelte";
@@ -65,6 +66,7 @@
     if (!canvas) return;
 
     const inkDocument = new Document(2048, 2048);
+    untrack(() => layers.attach(inkDocument));
     const viewport = new Viewport();
     const renderer = new Canvas2DRenderer(canvas, inkDocument, viewport);
     const unsubscribeChange = inkDocument.onChange(() => {
@@ -141,6 +143,7 @@
         toastTimer = null;
       }
       toastMessage = "";
+      layers.detach();
       input.destroy();
       renderer.destroy();
       brushEngine = null;
@@ -172,6 +175,7 @@
       {canRedo}
       onUndo={undo}
       onRedo={redo}
+      onNotice={showToast}
     />
     <ToolSliders />
     <BrushCursor

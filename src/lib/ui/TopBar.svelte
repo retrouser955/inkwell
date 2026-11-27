@@ -2,22 +2,25 @@
   import { tools } from "$lib/state/tools.svelte";
   import BrushPicker from "./BrushPicker.svelte";
   import ColorPicker from "./ColorPicker.svelte";
+  import LayersPanel from "./LayersPanel.svelte";
 
   interface Props {
     canUndo: boolean;
     canRedo: boolean;
     onUndo: () => void;
     onRedo: () => void;
+    onNotice: (message: string) => void;
   }
 
-  let { canUndo, canRedo, onUndo, onRedo }: Props = $props();
+  let { canUndo, canRedo, onUndo, onRedo, onNotice }: Props = $props();
 
   let colorOpen = $state(false);
   let brushOpen = $state(false);
+  let layersOpen = $state(false);
   let barElement = $state<HTMLElement | null>(null);
 
   $effect(() => {
-    if (!colorOpen && !brushOpen) return;
+    if (!colorOpen && !brushOpen && !layersOpen) return;
 
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target;
@@ -30,12 +33,14 @@
       }
       colorOpen = false;
       brushOpen = false;
+      layersOpen = false;
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       colorOpen = false;
       brushOpen = false;
+      layersOpen = false;
     };
 
     window.addEventListener("pointerdown", onPointerDown, true);
@@ -62,6 +67,7 @@
             tools.selectTool("brush");
           }
           colorOpen = false;
+          layersOpen = false;
           brushOpen = !brushOpen;
         }}
       >
@@ -93,6 +99,7 @@
         tools.selectTool("eraser");
         brushOpen = false;
         colorOpen = false;
+        layersOpen = false;
       }}
     >
       <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -141,6 +148,7 @@
       title="Color"
       onclick={() => {
         brushOpen = false;
+        layersOpen = false;
         colorOpen = !colorOpen;
       }}
     >
@@ -156,6 +164,29 @@
       </div>
     {/if}
   </div>
+
+  <button
+    type="button"
+    class="icon-button"
+    aria-label="Layers"
+    aria-expanded={layersOpen}
+    title="Layers"
+    onclick={() => {
+      brushOpen = false;
+      colorOpen = false;
+      layersOpen = !layersOpen;
+    }}
+  >
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M12 4l8 4-8 4-8-4 8-4z"></path>
+      <path d="M4 12l8 4 8-4"></path>
+      <path d="M4 16l8 4 8-4"></path>
+    </svg>
+  </button>
+
+  {#if layersOpen}
+    <LayersPanel {onNotice} />
+  {/if}
 </header>
 
 <style>

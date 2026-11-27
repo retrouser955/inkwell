@@ -31,6 +31,9 @@ Android tablets.
 - Generalized undo/redo: every history entry exposes a label, byte cost, and
   undo/redo actions, capped at 50 entries or 200 MB.
 - A document change event that the renderer subscribes to for redraws.
+- A Procreate-style layers panel opened from the top bar: cached thumbnails,
+  active-layer highlight, rename, duplicate, clear, merge down, delete, lock,
+  alpha lock, clipping, opacity and blend controls, and drag-to-reorder.
 - Minimal UI: translucent top bar (brush/eraser, undo, redo, color), vertical
   size and opacity sliders, HSV color picker, and a brush-size cursor.
 - Pen and mouse drawing; touch gestures for pan, pinch zoom, rotate,
@@ -161,6 +164,29 @@ lockfile integrity command.
   them like any other stroke.
 - `dirtyVersion` bumps when a stroke commits, on direct-tool commit, and in
   `StrokeEntry` undo and redo, so cached thumbnails always invalidate.
+- `src/lib/state/layers.svelte.ts` mirrors the document stack with `$state.raw`
+  and re-syncs from `Document.onChange`, bailing out when nothing visible changed
+  so stroke ticks do not churn the UI. The page attaches and detaches it inside
+  `untrack`, because syncing writes state from the effect that also reads it.
+- The layers panel is rendered inside the top bar, anchored to the right edge
+  (300 px, max 70 vh). Keeping it in the top bar lets the existing outside-tap
+  and Escape handling close it; the panel opts into pointer events only on its
+  own box.
+- Thumbnails are cached per layer id and `dirtyVersion` in the state module,
+  drawn immediately on first sight and otherwise 150 ms after a change, at most
+  96x96. The row renders a CSS checkerboard behind the cached canvas, so UI
+  components never read layer pixels.
+- The opacity slider previews with `Document.previewLayer` (no history), then on
+  release the wrapper restores the drag-start value and calls `updateLayer` once,
+  so one undo restores the whole drag. Blend changes push one entry immediately.
+- Rename is inline in the row: Enter or blur commits, Escape cancels without
+  closing the panel. The row menu disables Merge Down and Clip on the bottom
+  layer and Delete on the only layer; other failures report through the toast.
+- Adding a layer inserts above the active layer. At 20 layers the add button
+  keeps working but shows "Layer limit reached (20)" through the shared toast.
+- Reordering drags from the right-side handle with pointer capture, shows an
+  insertion line in display order, and only calls `moveLayer` on release. The
+  target document index is `count - 1 - gap` because the list is reversed.
 - `Document.onChange(cb)` returns an unsubscribe function. The page subscribes
   the renderer and routes brush progress through `emitChange`; history undo and
   redo also emit one change after the entry runs.

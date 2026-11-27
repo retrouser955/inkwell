@@ -21,7 +21,7 @@ export type LayerProperties = Partial<
   >
 >;
 
-const MAX_LAYERS = 20;
+export const MAX_LAYERS = 20;
 const CANVAS_BYTES_PER_PIXEL = 4;
 
 export class Document {
@@ -257,6 +257,19 @@ export class Document {
       ),
     );
 
+    this.emitChange();
+    return true;
+  }
+
+  /**
+   * Applies layer properties without a history entry, for live slider previews.
+   * Callers commit the interaction through updateLayer afterwards.
+   */
+  previewLayer(id: string, partial: LayerProperties): boolean {
+    const layer = this.getLayer(id);
+    if (!layer) return false;
+
+    applyLayerProperties(layer, partial);
     this.emitChange();
     return true;
   }
