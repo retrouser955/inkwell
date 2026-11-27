@@ -10,8 +10,10 @@
   import { tools } from "$lib/state/tools.svelte";
   import { layers } from "$lib/state/layers.svelte";
   import { project } from "$lib/state/project.svelte";
+  import { loadProject } from "$lib/storage/projects";
   import type { ProjectMeta } from "$lib/storage/projects";
   import BrushCursor from "$lib/ui/BrushCursor.svelte";
+  import Gallery from "$lib/ui/Gallery.svelte";
   import Toast from "$lib/ui/Toast.svelte";
   import ToolSliders from "$lib/ui/ToolSliders.svelte";
   import TopBar from "$lib/ui/TopBar.svelte";
@@ -24,6 +26,7 @@
   let viewportZoom = $state(1);
   let toastMessage = $state("");
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
+  let galleryOpen = $state(true);
   let cursor = $state({
     screenX: 0,
     screenY: 0,
@@ -31,6 +34,7 @@
   });
 
   interface Workspace {
+    document: Document;
     resizeObserver: ResizeObserver;
     applySize: () => void;
     unsubscribeChange: () => void;
@@ -85,6 +89,10 @@
     canUndo = false;
     canRedo = false;
     cursor.visible = false;
+
+    // Release layer canvases, history snapshots, and document-sized buffers
+    // before the new document takes over.
+    current.document.dispose();
   };
 
   const mountWorkspace = (
@@ -125,6 +133,7 @@
         viewportZoom = viewport.zoom;
       },
     );
+    input.enabled = !untrack(() => galleryOpen);
 
     untrack(() => {
       if (meta) project.attachLoaded(inkDocument, meta);
@@ -168,6 +177,7 @@
     window.addEventListener("resize", applySize);
 
     workspace = {
+      document: inkDocument,
       resizeObserver,
       applySize,
       unsubscribeChange,
@@ -176,22 +186,49 @@
     };
   };
 
-  const openLastProject = async () => {
-    try {
-      const loaded = await project.loadLastProject();
-      if (!loaded) {
-        showToast("No saved projects yet");
-        return;
-      }
-
-      const canvas = canvasElement;
-      if (!canvas) return;
-
-      mountWorkspace(canvas, loaded.doc, loaded.meta);
-      showToast(`Opened ${loaded.meta.name}`);
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : String(error));
+  const openGalleryProject = async (id: string): Promise<void> => {
+    const saved = await project.flush();
+    if (!saved) {
+      throw new Error(
+        project.error || "Could not save the current project.",
+      );
     }
+
+    const canvas = canvasElement;
+    if (!canvas) throw new Error("The canvas is not ready.");
+
+    const loaded = await loadProject(id);
+    mountWorkspace(canvas, loaded.doc, loaded.meta);
+    showToast(`Opened ${loaded.meta.name}`);
+  };
+
+  const createGalleryProject = async (
+    name: string,
+    width: number,
+    height: number,
+  ): Promise<void> => {
+    const saved = await project.flush();
+    if (!saved) {
+      throw new Error(
+        project.error || "Could not save the current project.",
+      );
+    }
+
+    const canvas = canvasElement;
+    if (!canvas) throw new Error("The canvas is not ready.");
+
+    mountWorkspace(canvas, new Document(width, height), null);
+    project.setName(name);
+    project.touch();
+    void project.saveNow();
+    showToast(`Created ${name}`);
+  };
+
+  const handleCurrentProjectDeleted = (): void => {
+    const canvas = canvasElement;
+    if (!canvas) return;
+
+    mountWorkspace(canvas, new Document(2048, 2048), null);
   };
 
   const undo = () => {
@@ -246,6 +283,8 @@
         void project.saveNow();
         return;
       }
+
+      if (galleryOpen) return;
 
       if (event.key === "Delete") {
         if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -338,6 +377,11 @@
     }
   });
 
+  $effect(() => {
+    const current = workspace;
+    if (current) current.input.enabled = !galleryOpen;
+  });
+
   function isEditable(target: EventTarget | null): boolean {
     if (!(target instanceof HTMLElement)) return false;
     if (target.isContentEditable) return true;
@@ -359,7 +403,9 @@
       onUndo={undo}
       onRedo={redo}
       onNotice={showToast}
-      onOpenLastProject={openLastProject}
+      onOpenGallery={() => {
+        galleryOpen = true;
+      }}
     />
     <ToolSliders />
     <BrushCursor
@@ -369,6 +415,16 @@
       visible={cursor.visible}
     />
     <Toast message={toastMessage} />
+    {#if galleryOpen}
+      <Gallery
+        onClose={() => {
+          galleryOpen = false;
+        }}
+        onOpenProject={openGalleryProject}
+        onCreateProject={createGalleryProject}
+        onCurrentDeleted={handleCurrentProjectDeleted}
+      />
+    {/if}
   </div>
 
   <span class="brand">Inkwell</span>

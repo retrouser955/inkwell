@@ -6,8 +6,9 @@ Android tablets.
 
 ## What's implemented
 
-- A 2048x2048 document with a white Background layer and a transparent
-  drawing layer.
+- A 2048x2048 scratch document at startup, user-created canvases from 64x64 to
+  4096x4096, and loaded projects at any size the format accepts. Every document
+  starts with a white Background layer and a transparent drawing layer.
 - Viewport pan, 0.1x–32x zoom, rotation, fit-to-window, and pixelated
   magnification above 2x.
 - Stamp-based pressure brush driven by data-driven brush presets, with smoothed
@@ -46,8 +47,14 @@ Android tablets.
   written through temp files and renamed into place.
 - Autosave four seconds after the last change, plus saves when the window is
   hidden or unloaded, Ctrl+S, and a manual Save button.
-- A top-bar save status ("Saved", "Saving...", "Unsaved") and a dev-only "Open
-  last project" button that loads the most recently modified project.
+- A top-bar save status ("Saved", "Saving...", "Unsaved") and a Gallery button.
+- A full-screen project gallery shown at app start: responsive cards with
+  checkerboard thumbnails, names, modified dates, the most recent project
+  highlighted, and per-card rename, duplicate, and delete actions.
+- A New-project dialog with 1024, 2048, 3072x2048, and 4096 presets plus custom
+  sizes from 64 to 4096, a per-layer memory estimate, and a large-canvas warning.
+- Opening a project saves the current one first, decodes with a loading
+  indicator, fits the new document to the screen, and disposes the old document.
 - A dev-only layer undo self-test that checks every layer operation, undo, and
   redo against layer state and pixel hashes.
 - Minimal UI: translucent top bar (brush/eraser, undo, redo, color), vertical
@@ -107,7 +114,7 @@ lockfile integrity command.
 
 ## Decisions
 
-- The initial view fits the whole 2048x2048 document with 48 px padding.
+- The initial view fits the whole opened document with 48 px padding.
   Later window resizes keep the current view instead of refitting.
 - Wheel zooms around the cursor; Alt+wheel rotates around the cursor;
   Space+left-drag pans.
@@ -377,9 +384,42 @@ lockfile integrity command.
   first finishes. A failed save sets `error`, stays dirty, and is retried by the
   next change or a manual save rather than in a tight loop.
 - A brand-new document starts clean and shows "Saved" until the first change,
-  which matches "save it on first change". The dev-only "Open last project"
-  button replaces the current document without prompting; the gallery will add
-  unsaved-change handling later.
+  which matches "save it on first change".
 - The top bar shows the save status before the undo controls, with "Saving..."
   taking priority over "Unsaved". `error` is shown as a red status and its text
   is available as the status tooltip.
+- The gallery is a fixed overlay above the workspace. A blank 2048x2048 document
+  is still created behind it at startup, so closing the gallery gives a scratch
+  canvas. It opens automatically on launch and from the top-bar Gallery button.
+- Gallery thumbnails are served as object URLs created from the stored PNG
+  bytes. They are revoked on every refresh and when the gallery unmounts.
+- `listProjects` already sorts by modified time, so the first card is the most
+  recent project. It gets a warm border and a "Recent" pill. Long-press is not
+  implemented; each card uses a visible ⋯ menu with Rename, Duplicate, and
+  Delete (confirmed by a dialog).
+- The New-project dialog estimates four bytes per pixel (width x height x 4)
+  per layer and warns when the pixel count exceeds 3072x3072. Custom sizes use
+  text inputs validated as whole numbers from 64 to 4096. Creating a project
+  touches and saves it immediately so it appears in the gallery right away,
+  unlike the initial blank document which waits for its first change.
+- Opening a card calls `project.flush()`, which saves pending changes and waits
+  for any in-flight save before `loadProject` starts. A save failure aborts the
+  open and keeps the current document and gallery in place. The gallery shows a
+  full-screen spinner while the project is being decoded.
+- Rename and Duplicate flush the current project first when acting on the open
+  project, so autosave cannot race the file operation. Renaming the open project
+  also updates `ProjectState.name`. Deleting the open project flushes, deletes
+  the folder, and replaces the workspace with a fresh 2048x2048 document behind
+  the still-open gallery so autosave cannot recreate the deleted folder.
+- Loading a new document temporarily holds both the old and new pixel buffers.
+  `mountWorkspace` then disposes the old document: listeners and history are
+  dropped, layer and stroke canvases are shrunk to 1x1 to release their backing
+  stores immediately, and the layer list is emptied. `Canvas2DRenderer.destroy`
+  also drops its composite buffers. This is the path that keeps repeated gallery
+  opens from accumulating canvases.
+- Project load errors are shown in a "Project error" dialog inside the gallery;
+  the gallery stays open and the current document is untouched. Escape closes an
+  open dialog or menu, then the gallery. Layer shortcuts pause while the gallery
+  is open, but Ctrl+S still saves the current document.
+- The old dev-only "Open last project" button was removed because the gallery
+  now covers that flow.

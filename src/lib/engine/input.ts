@@ -35,6 +35,9 @@ export class ViewportInput {
   private readonly activePenPointers = new Set<number>();
   private readonly scratchDocPoint: DocPoint = { docX: 0, docY: 0 };
 
+  /** False while a modal screen (the gallery) owns the keyboard. */
+  enabled = true;
+
   private strokePointerId: number | null = null;
   private spaceDown = false;
   private panPointerId: number | null = null;
@@ -259,6 +262,8 @@ export class ViewportInput {
   };
 
   private readonly onKeyDown = (event: KeyboardEvent) => {
+    if (!this.enabled) return;
+
     if (
       (event.ctrlKey || event.metaKey) &&
       !event.altKey &&
@@ -282,6 +287,7 @@ export class ViewportInput {
   };
 
   private readonly onKeyUp = (event: KeyboardEvent) => {
+    if (!this.enabled) return;
     if (event.code !== "Space" || isEditable(event.target)) return;
     event.preventDefault();
     this.spaceDown = false;

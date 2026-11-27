@@ -60,6 +60,7 @@ export class Document {
   private readonly changeListeners = new Set<() => void>();
   private nextLayerId = 0;
   private nextLayerNumber = 1;
+  private disposed = false;
 
   constructor(width = 2048, height = 2048, init?: DocumentInit) {
     this.width = width;
@@ -114,6 +115,36 @@ export class Document {
 
   attachHistory(history: History): void {
     this.history = history;
+  }
+
+  /**
+   * Releases everything a replaced document holds: listeners, history, layer
+   * canvases, and the document-sized stroke buffers. Safe to call twice.
+   */
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+
+    this.strokeActive = false;
+    this.strokeGrained = false;
+    this.strokeOpacity = 1;
+    this.strokeErases = false;
+
+    this.changeListeners.clear();
+    this.history = null;
+
+    for (const layer of this.layers) {
+      layer.canvas.width = 1;
+      layer.canvas.height = 1;
+    }
+    this.layers.length = 0;
+
+    // Shrinking the canvases frees their backing stores immediately instead of
+    // waiting for the garbage collector.
+    this.strokeCanvas.width = 1;
+    this.strokeCanvas.height = 1;
+    this.grainedStrokeCanvas.width = 1;
+    this.grainedStrokeCanvas.height = 1;
   }
 
   /** Subscribes to layer and pixel changes. Returns an unsubscribe function. */

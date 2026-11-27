@@ -278,6 +278,11 @@ export class Canvas2DRenderer implements Renderer {
       cancelAnimationFrame(this.frameId);
       this.frameId = null;
     }
+
+    this.documentCanvas = null;
+    this.documentContext = null;
+    this.buffers = null;
+    this.compositeValid = false;
   }
 
   private readonly frame = () => {

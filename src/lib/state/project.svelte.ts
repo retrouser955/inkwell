@@ -1,10 +1,6 @@
 import type { Document } from "$lib/engine/document";
-import {
-  listProjects,
-  loadProject,
-  saveProject,
-} from "$lib/storage/projects";
-import type { LoadedProject, ProjectMeta } from "$lib/storage/projects";
+import { saveProject } from "$lib/storage/projects";
+import type { ProjectMeta } from "$lib/storage/projects";
 
 const AUTOSAVE_DELAY_MS = 4000;
 
@@ -29,6 +25,8 @@ export class ProjectState {
   private fileBusy = false;
   private changeVersion = 0;
   private session = 0;
+  private idlePromise: Promise<void> | null = null;
+  private idleResolve: (() => void) | null = null;
 
   /** Starts tracking a brand-new, never-saved document. */
   attachNew(document: Document): void {
@@ -47,6 +45,31 @@ export class ProjectState {
   attachLoaded(document: Document, meta: ProjectMeta): void {
     this.attach(document, meta);
     this.lastSavedAt = meta.modifiedAt;
+  }
+
+  /** Updates the display name used by the next save. */
+  setName(name: string): void {
+    const trimmed = name.trim();
+    if (trimmed.length > 0) this.name = trimmed;
+  }
+
+  /** Marks the document as changed so the autosave picks it up. */
+  touch(): void {
+    if (!this.document) return;
+    this.handleDocumentChange();
+  }
+
+  /**
+   * Saves pending changes and waits for any running save. Resolves true when
+   * nothing is left unsaved; false when the save failed.
+   */
+  async flush(): Promise<boolean> {
+    if (this.saving || this.fileBusy) {
+      await this.waitForIdle();
+    }
+    if (!this.document) return false;
+    if (!this.dirty) return true;
+    return this.saveNow();
   }
 
   /** Stops watching the document and cancels any pending autosave. */
@@ -74,6 +97,7 @@ export class ProjectState {
     this.dirty = false;
     this.saving = false;
     this.error = "";
+    this.markIdle();
   }
 
   /** Saves now, queuing one follow-up save if another is already running. */
@@ -142,16 +166,29 @@ export class ProjectState {
         this.queued = false;
         void this.saveNow();
       }
+
+      this.markIdle();
     }
 
     return saved;
   }
 
-  /** Loads the most recently modified project, if any. */
-  async loadLastProject(): Promise<LoadedProject | null> {
-    const projects = await listProjects();
-    if (projects.length === 0) return null;
-    return loadProject(projects[0].id);
+  private waitForIdle(): Promise<void> {
+    if (!this.saving && !this.fileBusy) return Promise.resolve();
+
+    this.idlePromise ??= new Promise<void>((resolve) => {
+      this.idleResolve = resolve;
+    });
+    return this.idlePromise;
+  }
+
+  private markIdle(): void {
+    if (this.saving || this.fileBusy) return;
+
+    const resolve = this.idleResolve;
+    this.idlePromise = null;
+    this.idleResolve = null;
+    resolve?.();
   }
 
   private attach(document: Document, meta: ProjectMeta): void {

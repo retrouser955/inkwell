@@ -11,7 +11,7 @@
     onUndo: () => void;
     onRedo: () => void;
     onNotice: (message: string) => void;
-    onOpenLastProject?: () => void;
+    onOpenGallery?: () => void;
   }
 
   let {
@@ -20,7 +20,7 @@
     onUndo,
     onRedo,
     onNotice,
-    onOpenLastProject = () => {},
+    onOpenGallery = () => {},
   }: Props = $props();
 
   const saveStatus = $derived(
@@ -124,16 +124,14 @@
 
   <div class="spacer"></div>
 
-  {#if import.meta.env.DEV}
-    <button
-      type="button"
-      class="dev-button"
-      title="Load the most recently modified saved project"
-      onclick={onOpenLastProject}
-    >
-      Open last project
-    </button>
-  {/if}
+  <button
+    type="button"
+    class="text-button"
+    title="Project gallery"
+    onclick={onOpenGallery}
+  >
+    Gallery
+  </button>
 
   <span
     class="save-status"
@@ -290,20 +288,20 @@
     color: #ff8a80;
   }
 
-  .dev-button {
-    height: 32px;
-    padding: 0 10px;
-    border: 1px dashed rgba(255, 255, 255, 0.3);
-    border-radius: 8px;
+  .text-button {
+    height: 36px;
+    padding: 0 14px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 9px;
     background: transparent;
-    color: rgba(255, 255, 255, 0.7);
-    font-size: 12px;
+    color: rgba(255, 255, 255, 0.78);
+    font-size: 13px;
     white-space: nowrap;
     cursor: pointer;
     touch-action: manipulation;
   }
 
-  .dev-button:hover {
+  .text-button:hover {
     background-color: rgba(255, 255, 255, 0.08);
   }
 
