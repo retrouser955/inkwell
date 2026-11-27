@@ -2,72 +2,112 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Capability for the main window",
-  "windows": ["main"],
+  "windows": [
+    "main"
+  ],
   "permissions": [
     "core:default",
     "opener:default",
     {
       "identifier": "fs:allow-read-file",
       "allow": [
-        { "path": "$APPLOCALDATA/projects" },
-        { "path": "$APPLOCALDATA/projects/**" }
+        {
+          "path": "$APPLOCALDATA/projects"
+        },
+        {
+          "path": "$APPLOCALDATA/projects/**"
+        }
       ]
     },
     {
       "identifier": "fs:allow-write-file",
       "allow": [
-        { "path": "$APPLOCALDATA/projects" },
-        { "path": "$APPLOCALDATA/projects/**" }
+        {
+          "path": "$APPLOCALDATA/projects"
+        },
+        {
+          "path": "$APPLOCALDATA/projects/**"
+        }
       ]
     },
     {
       "identifier": "fs:allow-read-text-file",
       "allow": [
-        { "path": "$APPLOCALDATA/projects" },
-        { "path": "$APPLOCALDATA/projects/**" }
+        {
+          "path": "$APPLOCALDATA/projects"
+        },
+        {
+          "path": "$APPLOCALDATA/projects/**"
+        }
       ]
     },
     {
       "identifier": "fs:allow-write-text-file",
       "allow": [
-        { "path": "$APPLOCALDATA/projects" },
-        { "path": "$APPLOCALDATA/projects/**" }
+        {
+          "path": "$APPLOCALDATA/projects"
+        },
+        {
+          "path": "$APPLOCALDATA/projects/**"
+        }
       ]
     },
     {
       "identifier": "fs:allow-rename",
       "allow": [
-        { "path": "$APPLOCALDATA/projects" },
-        { "path": "$APPLOCALDATA/projects/**" }
+        {
+          "path": "$APPLOCALDATA/projects"
+        },
+        {
+          "path": "$APPLOCALDATA/projects/**"
+        }
       ]
     },
     {
       "identifier": "fs:allow-remove",
       "allow": [
-        { "path": "$APPLOCALDATA/projects" },
-        { "path": "$APPLOCALDATA/projects/**" }
+        {
+          "path": "$APPLOCALDATA/projects"
+        },
+        {
+          "path": "$APPLOCALDATA/projects/**"
+        }
       ]
     },
     {
       "identifier": "fs:allow-mkdir",
       "allow": [
-        { "path": "$APPLOCALDATA/projects" },
-        { "path": "$APPLOCALDATA/projects/**" }
+        {
+          "path": "$APPLOCALDATA/projects"
+        },
+        {
+          "path": "$APPLOCALDATA/projects/**"
+        }
       ]
     },
     {
       "identifier": "fs:allow-read-dir",
       "allow": [
-        { "path": "$APPLOCALDATA/projects" },
-        { "path": "$APPLOCALDATA/projects/**" }
+        {
+          "path": "$APPLOCALDATA/projects"
+        },
+        {
+          "path": "$APPLOCALDATA/projects/**"
+        }
       ]
     },
     {
       "identifier": "fs:allow-exists",
       "allow": [
-        { "path": "$APPLOCALDATA/projects" },
-        { "path": "$APPLOCALDATA/projects/**" }
+        {
+          "path": "$APPLOCALDATA/projects"
+        },
+        {
+          "path": "$APPLOCALDATA/projects/**"
+        }
       ]
-    }
+    },
+    "dialog:allow-open",
+    "dialog:allow-save"
   ]
 }

@@ -55,6 +55,10 @@ Android tablets.
   sizes from 64 to 4096, a per-layer memory estimate, and a large-canvas warning.
 - Opening a project saves the current one first, decodes with a loading
   indicator, fits the new document to the screen, and disposes the old document.
+- Full-size PNG export (transparent or white background), JPG export with a
+  0.5-1.0 quality slider, and `.inkwell` project export from a top-bar menu.
+- Project import from the gallery: validates the file, saves it under a new
+  project id, and opens it without overwriting anything.
 - A dev-only layer undo self-test that checks every layer operation, undo, and
   redo against layer state and pixel hashes.
 - Minimal UI: translucent top bar (brush/eraser, undo, redo, color), vertical
@@ -423,3 +427,36 @@ lockfile integrity command.
   is open, but Ctrl+S still saves the current document.
 - The old dev-only "Open last project" button was removed because the gallery
   now covers that flow.
+- Export and import use the official dialog plugin's save/open pickers plus
+  `@tauri-apps/plugin-fs` `writeFile`/`readFile`. The dialog plugin adds the
+  picked path to the fs scope for the current session, so export destinations do
+  not need a broad static scope, and the fs permission identifiers stay limited
+  to the app projects folder. The capability grants only `dialog:allow-open` and
+  `dialog:allow-save`.
+- Android uses the Storage Access Framework through the dialog plugin. That
+  returns a `content://` URI, which the fs plugin reads and writes through the
+  content resolver, so no custom Kotlin, external-storage permission, or
+  MediaStore code was added. Saving to Pictures or Downloads makes the file
+  visible to the Android gallery and other apps.
+- Android sharing is handled by that same system picker: the user can save into
+  Downloads, Pictures, or a cloud provider and then share from the owning app.
+  The official opener plugin only opens URLs on Android, and there is no
+  official Tauri share-sheet plugin; adding a community native plugin was not
+  necessary for this flow.
+- PNG and JPG export flatten through the renderer's `compositeDocument` at full
+  document size. `compositeDocument` gained an optional background fill, used
+  for white PNGs and always for JPG. The JPG slider is clamped to 0.5-1.0
+  (default 0.9). Cancelling the system save dialog is silent.
+- Exported file names are derived from the project name, with filesystem-unsafe
+  characters replaced. Images default to the Pictures folder and project files
+  to Downloads; Android only uses the file name from the dialog default path.
+- Project export re-encodes the current in-memory document with `saveToBytes`,
+  so unsaved changes are included even if autosave has not run yet.
+- Import validates the picked file with `loadFromBytes`, generates a fresh
+  UUID, writes it into the projects folder with `saveProject` (new folder,
+  thumbnail, and meta), then mounts that same document without decoding it a
+  second time. Import failures show the gallery error dialog and leave the
+  current document open.
+- The export options dialog is portalled to `document.body`; the top bar uses
+  `backdrop-filter`, which would otherwise become the containing block for the
+  fixed-position dialog scrim.

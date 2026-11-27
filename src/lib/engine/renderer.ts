@@ -54,8 +54,14 @@ export function compositeDocument(
   document: Document,
   target: OffscreenCanvasRenderingContext2D,
   buffers: CompositeBuffers,
+  background: string | null = null,
 ): void {
   clearCanvas(document, target);
+
+  if (background !== null) {
+    target.fillStyle = background;
+    target.fillRect(0, 0, document.width, document.height);
+  }
 
   // A group is one non-clipped base plus the clipped layers right above it.
   const layers = document.layers;

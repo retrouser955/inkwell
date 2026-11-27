@@ -53,6 +53,11 @@ export class ProjectState {
     if (trimmed.length > 0) this.name = trimmed;
   }
 
+  /** Creation timestamp, used when exporting the project zip. */
+  get createdAtIso(): string {
+    return this.createdAt;
+  }
+
   /** Marks the document as changed so the autosave picks it up. */
   touch(): void {
     if (!this.document) return;

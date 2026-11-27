@@ -11,6 +11,8 @@
     position: absolute;
     left: 50%;
     bottom: 64px;
+    max-width: min(80vw, 560px);
+    box-sizing: border-box;
     transform: translate(-50%, 8px);
     padding: 8px 14px;
     border-radius: 8px;
@@ -19,7 +21,10 @@
     font-size: 13px;
     font-weight: 500;
     letter-spacing: 0.01em;
-    white-space: nowrap;
+    line-height: 1.35;
+    text-align: center;
+    white-space: normal;
+    overflow-wrap: anywhere;
     opacity: 0;
     pointer-events: none;
     transition:

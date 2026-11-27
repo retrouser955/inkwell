@@ -3,14 +3,19 @@
   import { BrushEngine } from "$lib/engine/brush";
   import { getBrushPreset } from "$lib/engine/brushes/presets";
   import { Document } from "$lib/engine/document";
+  import { exportJpg, exportPng } from "$lib/engine/export";
+  import type { ImageBackground } from "$lib/engine/export";
   import { History } from "$lib/engine/history";
   import { ViewportInput } from "$lib/engine/input";
+  import { loadFromBytes } from "$lib/engine/project/deserialize";
+  import { saveToBytes } from "$lib/engine/project/serialize";
   import { Canvas2DRenderer } from "$lib/engine/renderer";
   import { Viewport } from "$lib/engine/viewport";
   import { tools } from "$lib/state/tools.svelte";
   import { layers } from "$lib/state/layers.svelte";
   import { project } from "$lib/state/project.svelte";
-  import { loadProject } from "$lib/storage/projects";
+  import { pickProjectFile, saveExportFile } from "$lib/storage/exports";
+  import { loadProject, saveProject } from "$lib/storage/projects";
   import type { ProjectMeta } from "$lib/storage/projects";
   import BrushCursor from "$lib/ui/BrushCursor.svelte";
   import Gallery from "$lib/ui/Gallery.svelte";
@@ -231,6 +236,72 @@
     mountWorkspace(canvas, new Document(2048, 2048), null);
   };
 
+  const exportPngProject = async (
+    background: ImageBackground,
+  ): Promise<string | null> => {
+    const inkDocument = workspace?.document;
+    if (!inkDocument) throw new Error("No document is open.");
+
+    const bytes = await exportPng(inkDocument, background);
+    return saveExportFile(project.name, bytes, "png");
+  };
+
+  const exportJpgProject = async (
+    quality: number,
+  ): Promise<string | null> => {
+    const inkDocument = workspace?.document;
+    if (!inkDocument) throw new Error("No document is open.");
+
+    const bytes = await exportJpg(inkDocument, quality);
+    return saveExportFile(project.name, bytes, "jpg");
+  };
+
+  const exportProjectFile = async (): Promise<string | null> => {
+    const inkDocument = workspace?.document;
+    if (!inkDocument) throw new Error("No document is open.");
+
+    const bytes = await saveToBytes(inkDocument, {
+      id: project.currentId,
+      name: project.name,
+      createdAt: project.createdAtIso,
+    });
+    return saveExportFile(project.name, bytes, "project");
+  };
+
+  const importGalleryProject = async (): Promise<boolean> => {
+    const bytes = await pickProjectFile();
+    if (bytes === null) return false;
+
+    const saved = await project.flush();
+    if (!saved) {
+      throw new Error(
+        project.error || "Could not save the current project.",
+      );
+    }
+
+    const loaded = await loadFromBytes(bytes);
+    let mounted = false;
+
+    try {
+      const meta = await saveProject(loaded.doc, {
+        id: crypto.randomUUID(),
+        name: loaded.meta.name.trim() || "Imported project",
+        createdAt: loaded.meta.createdAt,
+      });
+
+      const canvas = canvasElement;
+      if (!canvas) throw new Error("The canvas is not ready.");
+
+      mountWorkspace(canvas, loaded.doc, meta);
+      mounted = true;
+      showToast(`Imported ${meta.name}`);
+      return true;
+    } catch (error) {
+      if (!mounted) loaded.doc.dispose();
+      throw error;
+    }
+  };
+
   const undo = () => {
     history?.undo();
   };
@@ -406,6 +477,9 @@
       onOpenGallery={() => {
         galleryOpen = true;
       }}
+      onExportPng={exportPngProject}
+      onExportJpg={exportJpgProject}
+      onExportProject={exportProjectFile}
     />
     <ToolSliders />
     <BrushCursor
@@ -423,6 +497,7 @@
         onOpenProject={openGalleryProject}
         onCreateProject={createGalleryProject}
         onCurrentDeleted={handleCurrentProjectDeleted}
+        onImportProject={importGalleryProject}
       />
     {/if}
   </div>

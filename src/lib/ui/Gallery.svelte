@@ -17,6 +17,7 @@
       height: number,
     ) => Promise<void>;
     onCurrentDeleted: () => void;
+    onImportProject: () => Promise<boolean>;
   }
 
   let {
@@ -24,6 +25,7 @@
     onOpenProject,
     onCreateProject,
     onCurrentDeleted,
+    onImportProject,
   }: Props = $props();
 
   const PRESETS = [
@@ -46,6 +48,7 @@
   let listError = $state("");
   let openingId = $state<string | null>(null);
   let creating = $state(false);
+  let importing = $state(false);
   let menuId = $state<string | null>(null);
   let alive = true;
 
@@ -89,6 +92,9 @@
     dimensionsValid && !creating && newName.trim().length > 0,
   );
   const recentId = $derived(items.length > 0 ? items[0].project.id : "");
+  const busy = $derived(
+    openingId !== null || creating || importing,
+  );
 
   $effect(() => {
     alive = true;
@@ -112,7 +118,7 @@
         menuId = null;
         return;
       }
-      if (openingId === null && !creating) onClose();
+      if (openingId === null && !creating && !importing) onClose();
     };
 
     window.addEventListener("keydown", onKeyDown);
@@ -158,7 +164,7 @@
   }
 
   async function openProject(item: ProjectSummary): Promise<void> {
-    if (openingId !== null || creating) return;
+    if (busy) return;
 
     menuId = null;
     openingId = item.id;
@@ -305,6 +311,21 @@
     deleteTarget = null;
   }
 
+  async function importProject(): Promise<void> {
+    if (busy) return;
+
+    importing = true;
+    try {
+      const imported = await onImportProject();
+      if (imported) onClose();
+    } catch (error) {
+      dialogMessage = messageOf(error);
+      dialog = "error";
+    } finally {
+      importing = false;
+    }
+  }
+
   function formatBytes(bytes: number): string {
     if (bytes < 1024 * 1024) {
       return `${Math.max(1, Math.round(bytes / 1024))} KB`;
@@ -345,9 +366,24 @@
           {/if}
         </p>
       </div>
-      <button type="button" class="close-button" onclick={onClose}>
-        Close
-      </button>
+      <div class="header-actions">
+        <button
+          type="button"
+          class="header-button"
+          disabled={busy}
+          onclick={() => void importProject()}
+        >
+          Import
+        </button>
+        <button
+          type="button"
+          class="header-button"
+          disabled={busy}
+          onclick={onClose}
+        >
+          Close
+        </button>
+      </div>
     </header>
 
     {#if listError}
@@ -374,7 +410,7 @@
           <button
             type="button"
             class="card-open"
-            disabled={openingId !== null || creating}
+            disabled={busy}
             onclick={() => void openProject(item.project)}
           >
             <div class="thumb">
@@ -594,10 +630,16 @@
   </div>
 {/if}
 
-{#if openingId !== null || creating}
+{#if busy}
   <div class="loading-overlay" role="status">
     <div class="spinner"></div>
-    <span>{creating ? "Creating project…" : "Opening project…"}</span>
+    <span>
+      {creating
+        ? "Creating project…"
+        : importing
+          ? "Importing project…"
+          : "Opening project…"}
+    </span>
   </div>
 {/if}
 
@@ -642,7 +684,12 @@
     color: rgba(255, 255, 255, 0.45);
   }
 
-  .close-button {
+  .header-actions {
+    display: flex;
+    gap: 8px;
+  }
+
+  .header-button {
     padding: 9px 16px;
     border: 1px solid rgba(255, 255, 255, 0.14);
     border-radius: 9px;
@@ -653,8 +700,13 @@
     touch-action: manipulation;
   }
 
-  .close-button:hover {
+  .header-button:hover {
     background-color: rgba(255, 255, 255, 0.08);
+  }
+
+  .header-button:disabled {
+    opacity: 0.45;
+    cursor: default;
   }
 
   .status {

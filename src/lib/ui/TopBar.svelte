@@ -1,8 +1,10 @@
 <script lang="ts">
   import { tools } from "$lib/state/tools.svelte";
   import { project } from "$lib/state/project.svelte";
+  import type { ImageBackground } from "$lib/engine/export";
   import BrushPicker from "./BrushPicker.svelte";
   import ColorPicker from "./ColorPicker.svelte";
+  import ExportMenu from "./ExportMenu.svelte";
   import LayersPanel from "./LayersPanel.svelte";
 
   interface Props {
@@ -12,6 +14,9 @@
     onRedo: () => void;
     onNotice: (message: string) => void;
     onOpenGallery?: () => void;
+    onExportPng: (background: ImageBackground) => Promise<string | null>;
+    onExportJpg: (quality: number) => Promise<string | null>;
+    onExportProject: () => Promise<string | null>;
   }
 
   let {
@@ -21,6 +26,9 @@
     onRedo,
     onNotice,
     onOpenGallery = () => {},
+    onExportPng,
+    onExportJpg,
+    onExportProject,
   }: Props = $props();
 
   const saveStatus = $derived(
@@ -132,6 +140,13 @@
   >
     Gallery
   </button>
+
+  <ExportMenu
+    {onExportPng}
+    {onExportJpg}
+    {onExportProject}
+    {onNotice}
+  />
 
   <span
     class="save-status"
