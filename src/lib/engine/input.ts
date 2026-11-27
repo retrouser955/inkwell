@@ -1,9 +1,12 @@
 import type { BrushEngine } from "./brush";
+import type { History } from "./history";
 import type { DocPoint, Viewport } from "./viewport";
 
 interface PointerState {
   screenX: number;
   screenY: number;
+  downScreenX: number;
+  downScreenY: number;
 }
 
 const WHEEL_ZOOM_SPEED = 0.0015;
@@ -11,11 +14,16 @@ const WHEEL_ROTATE_SPEED = 0.0015;
 const LINE_HEIGHT = 16;
 const PAGE_HEIGHT = 100;
 const MOUSE_PRESSURE = 0.5;
+const TAP_MAX_DURATION = 250;
+const TAP_MAX_MOVEMENT = 10;
+const TAP_MAX_MOVEMENT_SQUARED = TAP_MAX_MOVEMENT * TAP_MAX_MOVEMENT;
+const GESTURE_MAX_ANGLE = 0.1;
 
 export class ViewportInput {
   private readonly canvas: HTMLCanvasElement;
   private readonly viewport: Viewport;
   private readonly brush: BrushEngine;
+  private readonly history: History;
   private readonly onChange: () => void;
 
   private readonly pointers = new Map<number, PointerState>();
@@ -29,6 +37,7 @@ export class ViewportInput {
   private lastPanScreenY = 0;
 
   private gestureActive = false;
+  private gestureCommitted = false;
   private gesturePointerA = -1;
   private gesturePointerB = -1;
   private gesturePreviousMidX = 0;
@@ -36,15 +45,22 @@ export class ViewportInput {
   private gesturePreviousDistance = 0;
   private gesturePreviousAngle = 0;
 
+  private touchTapActive = false;
+  private touchTapStartTime = 0;
+  private touchTapMaxPointers = 0;
+  private touchTapCancelled = false;
+
   constructor(
     canvas: HTMLCanvasElement,
     viewport: Viewport,
     brush: BrushEngine,
+    history: History,
     onChange: () => void,
   ) {
     this.canvas = canvas;
     this.viewport = viewport;
     this.brush = brush;
+    this.history = history;
     this.onChange = onChange;
 
     canvas.addEventListener("pointerdown", this.onPointerDown);
@@ -74,7 +90,9 @@ export class ViewportInput {
 
     this.pointers.clear();
     this.gestureActive = false;
+    this.gestureCommitted = false;
     this.panPointerId = null;
+    this.resetTouchTapSession();
   }
 
   private readonly onPointerDown = (event: PointerEvent) => {
@@ -118,6 +136,15 @@ export class ViewportInput {
       pointer.screenX = event.offsetX;
       pointer.screenY = event.offsetY;
 
+      const deltaDownX = event.offsetX - pointer.downScreenX;
+      const deltaDownY = event.offsetY - pointer.downScreenY;
+      if (
+        deltaDownX * deltaDownX + deltaDownY * deltaDownY >=
+        TAP_MAX_MOVEMENT_SQUARED
+      ) {
+        this.touchTapCancelled = true;
+      }
+
       if (this.pointers.size === 2) {
         if (this.gestureActive) {
           this.updateGesture();
@@ -160,13 +187,20 @@ export class ViewportInput {
     }
 
     if (this.pointers.delete(event.pointerId)) {
-      this.releasePointerCapture(event.pointerId);
+      if (event.type !== "pointerup") {
+        this.touchTapCancelled = true;
+      }
 
-      if (this.pointers.size === 2) {
+      if (this.pointers.size === 0) {
+        this.finishTouchTap();
+        this.endGesture();
+      } else if (this.pointers.size === 2) {
         this.beginGesture();
       } else {
         this.endGesture();
       }
+
+      this.releasePointerCapture(event.pointerId);
       return;
     }
 
@@ -207,7 +241,24 @@ export class ViewportInput {
   };
 
   private readonly onKeyDown = (event: KeyboardEvent) => {
-    if (event.code !== "Space" || isEditable(event.target)) return;
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      !event.altKey &&
+      event.key.toLowerCase() === "z" &&
+      !isEditable(event.target)
+    ) {
+      event.preventDefault();
+      if (this.strokePointerId !== null) return;
+
+      if (event.shiftKey) {
+        this.history.redo();
+      } else {
+        this.history.undo();
+      }
+      return;
+    }
+
+    if (event.code !== "Space" || isInteractive(event.target)) return;
     event.preventDefault();
     this.spaceDown = true;
   };
@@ -239,6 +290,7 @@ export class ViewportInput {
     }
     this.pointers.clear();
     this.endGesture();
+    this.resetTouchTapSession();
   };
 
   private beginStroke(event: PointerEvent): void {
@@ -298,10 +350,27 @@ export class ViewportInput {
   }
 
   private trackTouchPointer(event: PointerEvent): void {
+    if (this.pointers.size === 0) {
+      this.touchTapActive = true;
+      this.touchTapStartTime = performance.now();
+      this.touchTapMaxPointers = 0;
+      this.touchTapCancelled = false;
+    }
+
     this.pointers.set(event.pointerId, {
       screenX: event.offsetX,
       screenY: event.offsetY,
+      downScreenX: event.offsetX,
+      downScreenY: event.offsetY,
     });
+    this.touchTapMaxPointers = Math.max(
+      this.touchTapMaxPointers,
+      this.pointers.size,
+    );
+    if (this.pointers.size > 3) {
+      this.touchTapCancelled = true;
+    }
+
     this.setPointerCapture(event.pointerId);
     event.preventDefault();
 
@@ -320,6 +389,7 @@ export class ViewportInput {
     }
     this.pointers.clear();
     this.endGesture();
+    this.resetTouchTapSession();
   }
 
   private beginPan(event: PointerEvent): void {
@@ -364,6 +434,7 @@ export class ViewportInput {
     this.gesturePreviousDistance = distance;
     this.gesturePreviousAngle = Math.atan2(deltaY, deltaX);
     this.gestureActive = distance > 1;
+    this.gestureCommitted = false;
   }
 
   private updateGesture(): void {
@@ -395,6 +466,23 @@ export class ViewportInput {
 
     const scale = distance / this.gesturePreviousDistance;
 
+    if (!this.gestureCommitted) {
+      const midDeltaX = midX - this.gesturePreviousMidX;
+      const midDeltaY = midY - this.gesturePreviousMidY;
+      if (
+        midDeltaX * midDeltaX + midDeltaY * midDeltaY <
+          TAP_MAX_MOVEMENT_SQUARED &&
+        Math.abs(distance - this.gesturePreviousDistance) <
+          TAP_MAX_MOVEMENT &&
+        Math.abs(deltaAngle) < GESTURE_MAX_ANGLE
+      ) {
+        return;
+      }
+
+      this.gestureCommitted = true;
+      this.touchTapCancelled = true;
+    }
+
     this.viewport.transformAt(
       this.gesturePreviousMidX,
       this.gesturePreviousMidY,
@@ -414,8 +502,34 @@ export class ViewportInput {
 
   private endGesture(): void {
     this.gestureActive = false;
+    this.gestureCommitted = false;
     this.gesturePointerA = -1;
     this.gesturePointerB = -1;
+  }
+
+  private finishTouchTap(): void {
+    if (!this.touchTapActive) return;
+
+    const elapsed = performance.now() - this.touchTapStartTime;
+    const pointerCount = this.touchTapMaxPointers;
+    const cancelled = this.touchTapCancelled;
+    this.resetTouchTapSession();
+
+    if (cancelled || elapsed > TAP_MAX_DURATION) return;
+    if (this.strokePointerId !== null) return;
+
+    if (pointerCount === 2) {
+      this.history.undo();
+    } else if (pointerCount === 3) {
+      this.history.redo();
+    }
+  }
+
+  private resetTouchTapSession(): void {
+    this.touchTapActive = false;
+    this.touchTapStartTime = 0;
+    this.touchTapMaxPointers = 0;
+    this.touchTapCancelled = false;
   }
 
   private setPointerCapture(pointerId: number): void {
@@ -447,4 +561,9 @@ function isEditable(target: EventTarget | null): boolean {
 
   const tagName = target.tagName;
   return tagName === "INPUT" || tagName === "TEXTAREA" || tagName === "SELECT";
+}
+
+function isInteractive(target: EventTarget | null): boolean {
+  if (isEditable(target)) return true;
+  return target instanceof HTMLElement && target.tagName === "BUTTON";
 }

@@ -1,4 +1,7 @@
 import type { Document } from "./document";
+import type { History, Rect } from "./history";
+
+export type BrushMode = "brush" | "eraser";
 
 export interface BrushSettings {
   size: number;
@@ -29,8 +32,10 @@ const MIN_SPACING = 0.5;
 export class BrushEngine {
   readonly settings: BrushSettings;
   color = "#1a1a1a";
+  mode: BrushMode = "brush";
 
   private readonly document: Document;
+  private readonly history: History;
   private readonly onChange: () => void;
   private readonly strokeContext: OffscreenCanvasRenderingContext2D;
 
@@ -53,9 +58,16 @@ export class BrushEngine {
   private distanceToNextStamp = 0;
   private spacingDoc = 0;
 
+  private dirtyValid = false;
+  private dirtyMinDocX = 0;
+  private dirtyMinDocY = 0;
+  private dirtyMaxDocX = 0;
+  private dirtyMaxDocY = 0;
+
   constructor(
     document: Document,
     settings: BrushSettings,
+    history: History,
     onChange: () => void,
   ) {
     const strokeContext = document.strokeCanvas.getContext("2d");
@@ -65,6 +77,7 @@ export class BrushEngine {
 
     this.document = document;
     this.settings = settings;
+    this.history = history;
     this.onChange = onChange;
     this.strokeContext = strokeContext;
   }
@@ -75,6 +88,7 @@ export class BrushEngine {
     this.active = true;
     this.document.strokeActive = true;
     this.document.strokeOpacity = clamp01(this.settings.opacity);
+    this.document.strokeErases = this.mode === "eraser";
     this.strokeContext.clearRect(
       0,
       0,
@@ -93,6 +107,7 @@ export class BrushEngine {
     this.hasRawPoint = false;
     this.distanceToNextStamp = 0;
     this.spacingDoc = this.spacingDistance();
+    this.dirtyValid = false;
 
     this.stamp(docX, docY, this.previousPressure);
     this.distanceToNextStamp = this.spacingDoc;
@@ -159,12 +174,42 @@ export class BrushEngine {
   }
 
   private composite(): void {
-    const layerContext = this.document.activeLayer.canvas.getContext("2d");
+    const layer = this.document.activeLayer;
+    const layerContext = layer.canvas.getContext("2d");
+    const rect = this.dirtyRect();
+
     if (layerContext) {
+      const before = rect
+        ? layerContext.getImageData(
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+          )
+        : null;
+
       layerContext.save();
       layerContext.globalAlpha = clamp01(this.document.strokeOpacity);
+      layerContext.globalCompositeOperation = this.document.strokeErases
+        ? "destination-out"
+        : "source-over";
       layerContext.drawImage(this.document.strokeCanvas, 0, 0);
       layerContext.restore();
+
+      if (rect && before) {
+        const after = layerContext.getImageData(
+          rect.x,
+          rect.y,
+          rect.width,
+          rect.height,
+        );
+        this.history.push({
+          layerId: layer.id,
+          rect,
+          before,
+          after,
+        });
+      }
     }
 
     this.strokeContext.clearRect(
@@ -175,6 +220,7 @@ export class BrushEngine {
     );
     this.document.strokeActive = false;
     this.document.strokeOpacity = 1;
+    this.document.strokeErases = false;
   }
 
   private stampSegment(
@@ -228,6 +274,7 @@ export class BrushEngine {
     tintContext.globalCompositeOperation = "source-over";
 
     const effectiveSize = this.effectiveSize(pressure);
+    this.expandDirtyBounds(docX, docY, effectiveSize);
     const scale = effectiveSize / this.tipBaseSize;
     const drawSize = tint.width * scale;
     const context = this.strokeContext;
@@ -293,6 +340,56 @@ export class BrushEngine {
 
     this.tintCanvas = new OffscreenCanvas(dimension, dimension);
     this.tintContext = this.tintCanvas.getContext("2d");
+  }
+
+  private expandDirtyBounds(
+    docX: number,
+    docY: number,
+    stampSize: number,
+  ): void {
+    const half = stampSize * 0.5 + 1;
+    const minX = docX - half;
+    const minY = docY - half;
+    const maxX = docX + half;
+    const maxY = docY + half;
+
+    if (!this.dirtyValid) {
+      this.dirtyMinDocX = minX;
+      this.dirtyMinDocY = minY;
+      this.dirtyMaxDocX = maxX;
+      this.dirtyMaxDocY = maxY;
+      this.dirtyValid = true;
+      return;
+    }
+
+    if (minX < this.dirtyMinDocX) this.dirtyMinDocX = minX;
+    if (minY < this.dirtyMinDocY) this.dirtyMinDocY = minY;
+    if (maxX > this.dirtyMaxDocX) this.dirtyMaxDocX = maxX;
+    if (maxY > this.dirtyMaxDocY) this.dirtyMaxDocY = maxY;
+  }
+
+  private dirtyRect(): Rect | null {
+    if (!this.dirtyValid) return null;
+
+    const x = Math.max(0, Math.floor(this.dirtyMinDocX));
+    const y = Math.max(0, Math.floor(this.dirtyMinDocY));
+    const right = Math.min(
+      this.document.width,
+      Math.ceil(this.dirtyMaxDocX),
+    );
+    const bottom = Math.min(
+      this.document.height,
+      Math.ceil(this.dirtyMaxDocY),
+    );
+
+    if (right <= x || bottom <= y) return null;
+
+    return {
+      x,
+      y,
+      width: right - x,
+      height: bottom - y,
+    };
   }
 
   private effectiveSize(pressure: number): number {

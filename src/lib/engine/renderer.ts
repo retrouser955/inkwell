@@ -1,4 +1,4 @@
-import type { Document } from "./document";
+import type { Document, Layer } from "./document";
 import type { Viewport } from "./viewport";
 
 export interface Renderer {
@@ -21,6 +21,9 @@ export class Canvas2DRenderer implements Renderer {
   private readonly context: CanvasRenderingContext2D;
   private readonly document: Document;
   private readonly viewport: Viewport;
+
+  private scratchCanvas: OffscreenCanvas | null = null;
+  private scratchContext: OffscreenCanvasRenderingContext2D | null = null;
 
   private screenWidth = 0;
   private screenHeight = 0;
@@ -155,13 +158,71 @@ export class Canvas2DRenderer implements Renderer {
 
     for (const layer of this.document.layers) {
       if (!layer.visible) continue;
+
+      const hasStroke =
+        layer === this.document.activeLayer && this.document.strokeActive;
+
+      if (hasStroke && this.document.strokeErases) {
+        this.drawErasedLayer(context, layer);
+        continue;
+      }
+
       context.drawImage(layer.canvas, 0, 0);
 
-      if (layer === this.document.activeLayer && this.document.strokeActive) {
+      if (hasStroke) {
         context.globalAlpha = this.document.strokeOpacity;
         context.drawImage(this.document.strokeCanvas, 0, 0);
         context.globalAlpha = 1;
       }
     }
+  }
+
+  private drawErasedLayer(
+    context: CanvasRenderingContext2D,
+    layer: Layer,
+  ): void {
+    this.ensureScratch();
+
+    const scratchCanvas = this.scratchCanvas;
+    const scratchContext = this.scratchContext;
+    if (!scratchCanvas || !scratchContext) {
+      context.drawImage(layer.canvas, 0, 0);
+      return;
+    }
+
+    scratchContext.setTransform(1, 0, 0, 1, 0, 0);
+    scratchContext.globalCompositeOperation = "source-over";
+    scratchContext.globalAlpha = 1;
+    scratchContext.clearRect(
+      0,
+      0,
+      scratchCanvas.width,
+      scratchCanvas.height,
+    );
+    scratchContext.drawImage(layer.canvas, 0, 0);
+
+    scratchContext.globalCompositeOperation = "destination-out";
+    scratchContext.globalAlpha = this.document.strokeOpacity;
+    scratchContext.drawImage(this.document.strokeCanvas, 0, 0);
+    scratchContext.globalAlpha = 1;
+    scratchContext.globalCompositeOperation = "source-over";
+
+    context.drawImage(scratchCanvas, 0, 0);
+  }
+
+  private ensureScratch(): void {
+    if (
+      this.scratchCanvas &&
+      this.scratchCanvas.width === this.document.width &&
+      this.scratchCanvas.height === this.document.height
+    ) {
+      return;
+    }
+
+    this.scratchCanvas = new OffscreenCanvas(
+      this.document.width,
+      this.document.height,
+    );
+    this.scratchContext = this.scratchCanvas.getContext("2d");
   }
 }

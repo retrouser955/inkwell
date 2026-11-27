@@ -2,15 +2,21 @@
   import {
     BrushEngine,
     DEFAULT_BRUSH_SETTINGS,
+    type BrushMode,
     type BrushSettings,
   } from "$lib/engine/brush";
   import { Document } from "$lib/engine/document";
+  import { History } from "$lib/engine/history";
   import { ViewportInput } from "$lib/engine/input";
   import { Canvas2DRenderer } from "$lib/engine/renderer";
   import { Viewport } from "$lib/engine/viewport";
 
   let canvasElement = $state<HTMLCanvasElement | null>(null);
   let brushEngine = $state<BrushEngine | null>(null);
+  let history = $state<History | null>(null);
+  let canUndo = $state(false);
+  let canRedo = $state(false);
+  let toolMode = $state<BrushMode>("brush");
   let brushColor = $state("#1a1a1a");
   let brushSize = $state(DEFAULT_BRUSH_SETTINGS.size);
   let brushOpacity = $state(DEFAULT_BRUSH_SETTINGS.opacity);
@@ -24,14 +30,27 @@
     const inkDocument = new Document(2048, 2048);
     const viewport = new Viewport();
     const renderer = new Canvas2DRenderer(canvas, inkDocument, viewport);
-    const brush = new BrushEngine(inkDocument, brushSettings, () =>
-      renderer.markDirty(),
+    const historyManager = new History(inkDocument, () => {
+      renderer.markDirty();
+      canUndo = historyManager.canUndo;
+      canRedo = historyManager.canRedo;
+    });
+    const brush = new BrushEngine(
+      inkDocument,
+      brushSettings,
+      historyManager,
+      () => renderer.markDirty(),
     );
-    const input = new ViewportInput(canvas, viewport, brush, () =>
-      renderer.markDirty(),
+    const input = new ViewportInput(
+      canvas,
+      viewport,
+      brush,
+      historyManager,
+      () => renderer.markDirty(),
     );
 
     brushEngine = brush;
+    history = historyManager;
 
     let hasFitted = false;
 
@@ -71,6 +90,9 @@
       input.destroy();
       renderer.destroy();
       brushEngine = null;
+      history = null;
+      canUndo = false;
+      canRedo = false;
     };
   });
 
@@ -79,7 +101,10 @@
     brushSettings.opacity = brushOpacity;
 
     const engine = brushEngine;
-    if (engine) engine.color = brushColor;
+    if (engine) {
+      engine.color = brushColor;
+      engine.mode = toolMode;
+    }
   });
 </script>
 
@@ -105,6 +130,37 @@
         bind:value={brushOpacity}
       />
     </label>
+
+    <div class="debug-actions">
+      <button
+        type="button"
+        disabled={!canUndo}
+        onclick={() => {
+          history?.undo();
+        }}>Undo</button
+      >
+      <button
+        type="button"
+        disabled={!canRedo}
+        onclick={() => {
+          history?.redo();
+        }}>Redo</button
+      >
+      <button
+        type="button"
+        class:active={toolMode === "brush"}
+        onclick={() => {
+          toolMode = "brush";
+        }}>Brush</button
+      >
+      <button
+        type="button"
+        class:active={toolMode === "eraser"}
+        onclick={() => {
+          toolMode = "eraser";
+        }}>Eraser</button
+      >
+    </div>
   </div>
 
   <span class="brand">Inkwell</span>
@@ -160,6 +216,34 @@
   .debug-tools input[type="range"] {
     width: 132px;
     margin: 0;
+  }
+
+  .debug-actions {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 4px;
+  }
+
+  .debug-tools button {
+    padding: 4px 6px;
+    border: 1px solid #555555;
+    border-radius: 4px;
+    background-color: #333333;
+    color: #eeeeee;
+    font: inherit;
+    font-size: 11px;
+    cursor: pointer;
+  }
+
+  .debug-tools button:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  .debug-tools button.active {
+    border-color: #6d93c9;
+    background-color: #4a6fa5;
   }
 
   .brand {

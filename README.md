@@ -71,3 +71,14 @@ lockfile integrity command.
 - Flow is applied per stamp. Opacity is applied once when the completed stroke
   buffer is composited onto the active layer.
 - Smoothing is capped at 0.99 so the maximum setting still advances.
+- Eraser strokes use destination-out on the active layer. During an eraser
+  stroke, a scratch copy of the active layer is composited with the stroke
+  buffer so the preview shows the erased result.
+- History snapshots the before/after pixels of the stroke dirty rectangle at
+  pointerup. The active layer is untouched until then, so no earlier copy is
+  needed. Undo/redo is ignored while a stroke is in progress.
+- History keeps a single undo/redo stack capped at 50 entries or 200 MB of
+  snapshot data, dropping the oldest entry first. New strokes discard redo.
+- Two-finger tap undoes and three-finger tap redoes. Two-finger navigation waits
+  for 10 px of movement before it starts, so a tap does not move the view.
+  Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z also undo/redo.

@@ -13,6 +13,7 @@ export class Document {
   activeLayer: Layer;
   strokeActive = false;
   strokeOpacity = 1;
+  strokeErases = false;
 
   constructor(width = 2048, height = 2048) {
     this.width = width;
