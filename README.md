@@ -18,9 +18,13 @@ Android tablets.
 - Smudge and Blur tools that modify the active layer directly, with exact
   dirty-rect undo snapshots.
 - A layer model with stable string ids, visibility, lock, alpha lock, opacity,
-  0–10 blend modes, clipping, and per-layer dirty versions.
+  11 blend modes, clipping, and per-layer dirty versions.
 - Undoable layer operations: add, delete, duplicate, reorder, property change,
   clear, and merge down, capped at 20 layers.
+- Layer compositing with opacity, blend modes, visibility, and clipping, cached
+  in a document-sized canvas so pan, zoom, and rotation redraw the cache.
+- In-progress strokes preview through the active layer's opacity, blend mode,
+  and clipping, including an erased preview for the eraser.
 - Generalized undo/redo: every history entry exposes a label, byte cost, and
   undo/redo actions, capped at 50 entries or 200 MB.
 - A document change event that the renderer subscribes to for redraws.
@@ -121,8 +125,25 @@ lockfile integrity command.
   change, which is equivalent to storing only the changed fields and keeps
   undo/redo a plain assignment.
 - `mergeDown` flattens the upper layer onto the lower using the upper layer's
-  opacity and blend mode; clip masks are not applied yet. The renderer still
-  draws layers without opacity/blend until the layer UI work.
+  opacity and blend mode; clip masks are not applied yet.
+- The renderer composites the stack bottom-to-top into a document-sized canvas,
+  then draws that canvas through the viewport matrix. A group is one non-clipped
+  layer plus the clipped layers directly above it; the base is drawn into a group
+  temp, each clipped layer is drawn into a clip temp and masked with
+  `destination-in` against the base layer's alpha, then the masked result is drawn
+  into the group with the clipped layer's blend and opacity. The group is
+  composited with the base layer's blend and opacity.
+- A clipped layer with no non-clipped layer below renders normally, and hiding a
+  base hides its clipped group. Solo layers draw straight into the document
+  composite; group and stroke temps are allocated once per document size.
+- The composite is rebuilt only when the layer signature changes: layer ids,
+  order, visibility, clipping, `dirtyVersion`, rounded opacity, blend mode, or
+  the active layer. Any frame with an active stroke recomposites. Pan, zoom, and
+  rotation only redraw the cached composite.
+- In-progress strokes are combined with their layer on a temp so the layer's
+  opacity and blend mode apply to the stroke once. The eraser preview subtracts
+  the stroke with `destination-out`; erasing a base also subtracts from its
+  clipped layers in the preview.
 - `Document.onChange(cb)` returns an unsubscribe function. The page subscribes
   the renderer and routes brush progress through `emitChange`; history undo and
   redo also emit one change after the entry runs.
