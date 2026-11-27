@@ -10,8 +10,10 @@ export class Document {
   readonly height: number;
   readonly layers: Layer[] = [];
   readonly strokeCanvas: OffscreenCanvas;
+  readonly grainedStrokeCanvas: OffscreenCanvas;
   activeLayer: Layer;
   strokeActive = false;
+  strokeGrained = false;
   strokeOpacity = 1;
   strokeErases = false;
 
@@ -25,6 +27,7 @@ export class Document {
     this.layers.push(background, layer1);
     this.activeLayer = layer1;
     this.strokeCanvas = new OffscreenCanvas(width, height);
+    this.grainedStrokeCanvas = new OffscreenCanvas(width, height);
   }
 }
 

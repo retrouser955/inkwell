@@ -11,8 +11,8 @@ Android tablets.
 - Viewport pan, 0.1x–32x zoom, rotation, fit-to-window, and pixelated
   magnification above 2x.
 - Stamp-based pressure brush driven by data-driven brush presets, with smoothed
-  input, procedural round/flat/bristle/chalk/splatter tips, eraser mode, and an
-  in-progress stroke buffer.
+  input, procedural round/flat/bristle/chalk/splatter tips, paper grain masking,
+  eraser mode, and an in-progress stroke buffer.
 - Undo/redo with dirty-rectangle snapshots, capped at 50 entries or 200 MB.
 - Minimal UI: translucent top bar (brush/eraser, undo, redo, color), vertical
   size and opacity sliders, HSV color picker, and a brush-size cursor.
@@ -134,6 +134,25 @@ lockfile integrity command.
   tips. Rotation uses the tip angle plus the dynamics angle.
 - Tinted tips are cached by mask key and color with an LRU cap of 32 entries.
   The engine also keeps the last tint to avoid building cache keys per stamp.
+- Grain textures live in `src/lib/engine/brushes/grain.ts`: 512x512 tileable
+  value-noise masks at two or three octaves, seeded and cached. `fine`, `paper`,
+  and `rough` differ in noise cell size and contrast.
+- A grain stroke keeps a second `grainedStrokeCanvas` next to the raw stroke
+  buffer. After each batch of stamps, only that batch's dirty rect is copied
+  from the raw buffer and masked with the grain pattern. The preview renderer
+  and the final composite both read the grained buffer while the stroke is
+  active.
+- The grain tile stores the noise as grayscale RGB and the paper holes in the
+  alpha channel. Applying it with `destination-out` at `grain.intensity`
+  produces `alpha * (1 - intensity + intensity * noise)`, which blends smoothly
+  from no grain at 0 to the full texture at 1.
+- `grain.scale` is document pixels per texture pixel (larger values make a
+  coarser texture). `fixed` anchors the pattern to the document origin, so
+  overlapping strokes hit the same paper holes. `moving` shifts the pattern by
+  a random offset per stroke using the seeded stroke PRNG.
+- Test presets `Pencil` (chalk tip, 5% spacing, tilt widens, paper grain fixed)
+  and `Charcoal` (chalk tip, rough grain moving, very low zero-pressure opacity)
+  are included. Switch `activeBrushId` to try them until a brush picker exists.
 - Five temporary test presets (`test-round`, `test-flat`, `test-bristle`,
   `test-chalk`, `test-splatter`) exist for tablet checks one tip kind each.
   They are not the default; switch `activeBrushId` to test them until a brush

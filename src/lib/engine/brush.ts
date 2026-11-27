@@ -1,7 +1,9 @@
+import { GRAIN_TEXTURE_SIZE, getGrainTexture } from "./brushes/grain";
 import { mulberry32 } from "./brushes/random";
 import { getTipMask, getTintedTip, type TipMask } from "./brushes/tips";
 import type {
   BrushPreset,
+  GrainVariant,
   PressureCurve,
   TipKind,
 } from "./brushes/types";
@@ -27,6 +29,7 @@ export class BrushEngine {
   private readonly history: History;
   private readonly onChange: () => void;
   private readonly strokeContext: OffscreenCanvasRenderingContext2D;
+  private readonly grainedContext: OffscreenCanvasRenderingContext2D;
 
   private tipMask: TipMask | null = null;
   private tipMaskKind: TipKind | null = null;
@@ -37,6 +40,11 @@ export class BrushEngine {
   private tintCanvas: OffscreenCanvas | null = null;
   private tintCanvasMask: TipMask | null = null;
   private tintCanvasColor = "";
+
+  private grainActive = false;
+  private grainIntensity = 0;
+  private grainPattern: CanvasPattern | null = null;
+  private grainPatternVariant: GrainVariant | null = null;
 
   private active = false;
   private smoothedDocX = 0;
@@ -66,6 +74,12 @@ export class BrushEngine {
   private dirtyMaxDocX = 0;
   private dirtyMaxDocY = 0;
 
+  private batchDirtyValid = false;
+  private batchDirtyMinDocX = 0;
+  private batchDirtyMinDocY = 0;
+  private batchDirtyMaxDocX = 0;
+  private batchDirtyMaxDocY = 0;
+
   constructor(
     document: Document,
     preset: BrushPreset,
@@ -73,7 +87,8 @@ export class BrushEngine {
     onChange: () => void,
   ) {
     const strokeContext = document.strokeCanvas.getContext("2d");
-    if (!strokeContext) {
+    const grainedContext = document.grainedStrokeCanvas.getContext("2d");
+    if (!strokeContext || !grainedContext) {
       throw new Error("Stroke canvas 2D context is not available.");
     }
 
@@ -84,6 +99,7 @@ export class BrushEngine {
     this.history = history;
     this.onChange = onChange;
     this.strokeContext = strokeContext;
+    this.grainedContext = grainedContext;
   }
 
   begin(
@@ -101,6 +117,12 @@ export class BrushEngine {
     this.document.strokeErases =
       this.mode === "eraser" || this.preset.blend === "erase";
     this.strokeContext.clearRect(
+      0,
+      0,
+      this.document.width,
+      this.document.height,
+    );
+    this.grainedContext.clearRect(
       0,
       0,
       this.document.width,
@@ -129,9 +151,12 @@ export class BrushEngine {
     this.targetStrokeAngle = 0;
     this.hasStrokeAngle = false;
     this.dirtyValid = false;
+    this.batchDirtyValid = false;
+    this.prepareGrain();
 
     this.stamp(docX, docY, this.previousPressure, tiltX, tiltY);
     this.distanceToNextStamp = this.spacingDoc;
+    this.applyGrain();
     this.onChange();
   }
 
@@ -177,6 +202,7 @@ export class BrushEngine {
     this.previousTiltX = tiltX;
     this.previousTiltY = tiltY;
     this.document.strokeOpacity = clamp01(this.opacity);
+    this.applyGrain();
 
     this.onChange();
   }
@@ -205,6 +231,7 @@ export class BrushEngine {
       }
     }
 
+    this.applyGrain();
     this.composite();
 
     this.active = false;
@@ -216,6 +243,9 @@ export class BrushEngine {
     const layer = this.document.activeLayer;
     const layerContext = layer.canvas.getContext("2d");
     const rect = this.dirtyRect();
+    const strokeCanvas = this.document.strokeGrained
+      ? this.document.grainedStrokeCanvas
+      : this.document.strokeCanvas;
 
     if (layerContext) {
       const before = rect
@@ -234,7 +264,7 @@ export class BrushEngine {
         : this.preset.blend === "multiply"
           ? "multiply"
           : "source-over";
-      layerContext.drawImage(this.document.strokeCanvas, 0, 0);
+      layerContext.drawImage(strokeCanvas, 0, 0);
       layerContext.restore();
 
       if (rect && before) {
@@ -259,9 +289,18 @@ export class BrushEngine {
       this.document.width,
       this.document.height,
     );
+    this.grainedContext.clearRect(
+      0,
+      0,
+      this.document.width,
+      this.document.height,
+    );
     this.document.strokeActive = false;
+    this.document.strokeGrained = false;
     this.document.strokeOpacity = 1;
     this.document.strokeErases = false;
+    this.grainActive = false;
+    this.batchDirtyValid = false;
   }
 
   private stampSegment(
@@ -338,6 +377,7 @@ export class BrushEngine {
     }
 
     this.expandDirtyBounds(stampDocX, stampDocY, effectiveSize);
+    this.expandBatchDirty(stampDocX, stampDocY, effectiveSize);
 
     const scale = effectiveSize / mask.size;
     const drawHeight = tint.height * scale;
@@ -413,6 +453,109 @@ export class BrushEngine {
     this.tipMaskSeed = tip.seed;
   }
 
+  private prepareGrain(): void {
+    this.grainActive = false;
+    this.document.strokeGrained = false;
+
+    const grain = this.preset.grain;
+    if (!grain || !grain.enabled) return;
+
+    const intensity = clamp01(grain.intensity);
+    if (intensity <= 0) return;
+
+    const pattern = this.getGrainPattern(grain.variant);
+    if (!pattern) return;
+
+    const scale = Math.max(0.05, grain.scale);
+    let offsetX = 0;
+    let offsetY = 0;
+
+    if (grain.movement === "moving") {
+      const offsetRange = GRAIN_TEXTURE_SIZE * scale;
+      offsetX = this.random() * offsetRange;
+      offsetY = this.random() * offsetRange;
+    }
+
+    pattern.setTransform({
+      a: scale,
+      b: 0,
+      c: 0,
+      d: scale,
+      e: offsetX,
+      f: offsetY,
+    });
+
+    this.grainIntensity = intensity;
+    this.grainActive = true;
+    this.document.strokeGrained = true;
+  }
+
+  private getGrainPattern(variant: GrainVariant): CanvasPattern | null {
+    if (this.grainPattern && this.grainPatternVariant === variant) {
+      return this.grainPattern;
+    }
+
+    const pattern = this.grainedContext.createPattern(
+      getGrainTexture(variant),
+      "repeat",
+    );
+    this.grainPattern = pattern;
+    this.grainPatternVariant = variant;
+    return pattern;
+  }
+
+  private applyGrain(): void {
+    if (!this.grainActive) {
+      this.batchDirtyValid = false;
+      return;
+    }
+
+    if (!this.batchDirtyValid) return;
+    this.batchDirtyValid = false;
+
+    const x = Math.max(0, Math.floor(this.batchDirtyMinDocX));
+    const y = Math.max(0, Math.floor(this.batchDirtyMinDocY));
+    const right = Math.min(
+      this.document.width,
+      Math.ceil(this.batchDirtyMaxDocX),
+    );
+    const bottom = Math.min(
+      this.document.height,
+      Math.ceil(this.batchDirtyMaxDocY),
+    );
+    if (right <= x || bottom <= y) return;
+
+    const pattern = this.grainPattern;
+    if (!pattern) return;
+
+    const context = this.grainedContext;
+    const width = right - x;
+    const height = bottom - y;
+
+    context.globalCompositeOperation = "source-over";
+    context.globalAlpha = 1;
+    context.clearRect(x, y, width, height);
+    context.drawImage(
+      this.document.strokeCanvas,
+      x,
+      y,
+      width,
+      height,
+      x,
+      y,
+      width,
+      height,
+    );
+
+    context.globalCompositeOperation = "destination-out";
+    context.globalAlpha = this.grainIntensity;
+    context.fillStyle = pattern;
+    context.fillRect(x, y, width, height);
+
+    context.globalCompositeOperation = "source-over";
+    context.globalAlpha = 1;
+  }
+
   private expandDirtyBounds(
     docX: number,
     docY: number,
@@ -437,6 +580,32 @@ export class BrushEngine {
     if (minY < this.dirtyMinDocY) this.dirtyMinDocY = minY;
     if (maxX > this.dirtyMaxDocX) this.dirtyMaxDocX = maxX;
     if (maxY > this.dirtyMaxDocY) this.dirtyMaxDocY = maxY;
+  }
+
+  private expandBatchDirty(
+    docX: number,
+    docY: number,
+    stampSize: number,
+  ): void {
+    const half = stampSize * 0.5 + 1;
+    const minX = docX - half;
+    const minY = docY - half;
+    const maxX = docX + half;
+    const maxY = docY + half;
+
+    if (!this.batchDirtyValid) {
+      this.batchDirtyMinDocX = minX;
+      this.batchDirtyMinDocY = minY;
+      this.batchDirtyMaxDocX = maxX;
+      this.batchDirtyMaxDocY = maxY;
+      this.batchDirtyValid = true;
+      return;
+    }
+
+    if (minX < this.batchDirtyMinDocX) this.batchDirtyMinDocX = minX;
+    if (minY < this.batchDirtyMinDocY) this.batchDirtyMinDocY = minY;
+    if (maxX > this.batchDirtyMaxDocX) this.batchDirtyMaxDocX = maxX;
+    if (maxY > this.batchDirtyMaxDocY) this.batchDirtyMaxDocY = maxY;
   }
 
   private dirtyRect(): Rect | null {

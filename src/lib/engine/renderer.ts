@@ -171,7 +171,13 @@ export class Canvas2DRenderer implements Renderer {
 
       if (hasStroke) {
         context.globalAlpha = this.document.strokeOpacity;
-        context.drawImage(this.document.strokeCanvas, 0, 0);
+        context.drawImage(
+          this.document.strokeGrained
+            ? this.document.grainedStrokeCanvas
+            : this.document.strokeCanvas,
+          0,
+          0,
+        );
         context.globalAlpha = 1;
       }
     }
@@ -203,7 +209,13 @@ export class Canvas2DRenderer implements Renderer {
 
     scratchContext.globalCompositeOperation = "destination-out";
     scratchContext.globalAlpha = this.document.strokeOpacity;
-    scratchContext.drawImage(this.document.strokeCanvas, 0, 0);
+    scratchContext.drawImage(
+      this.document.strokeGrained
+        ? this.document.grainedStrokeCanvas
+        : this.document.strokeCanvas,
+      0,
+      0,
+    );
     scratchContext.globalAlpha = 1;
     scratchContext.globalCompositeOperation = "source-over";
 

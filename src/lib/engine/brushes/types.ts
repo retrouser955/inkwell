@@ -14,6 +14,8 @@ export type RotateMode = "fixed" | "follow" | "random";
 
 export type GrainMovement = "fixed" | "moving";
 
+export type GrainVariant = "fine" | "paper" | "rough";
+
 export type BrushBlend = "normal" | "erase" | "multiply";
 
 export interface BrushTip {
@@ -58,6 +60,7 @@ export interface BrushDynamics {
 
 export interface BrushGrain {
   enabled: boolean;
+  variant: GrainVariant;
   scale: number;
   intensity: number;
   movement: GrainMovement;
