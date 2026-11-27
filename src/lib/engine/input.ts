@@ -24,6 +24,11 @@ export class ViewportInput {
   private readonly viewport: Viewport;
   private readonly brush: BrushEngine;
   private readonly history: History;
+  private readonly onCursor: (
+    screenX: number,
+    screenY: number,
+    visible: boolean,
+  ) => void;
   private readonly onChange: () => void;
 
   private readonly pointers = new Map<number, PointerState>();
@@ -55,12 +60,18 @@ export class ViewportInput {
     viewport: Viewport,
     brush: BrushEngine,
     history: History,
+    onCursor: (
+      screenX: number,
+      screenY: number,
+      visible: boolean,
+    ) => void,
     onChange: () => void,
   ) {
     this.canvas = canvas;
     this.viewport = viewport;
     this.brush = brush;
     this.history = history;
+    this.onCursor = onCursor;
     this.onChange = onChange;
 
     canvas.addEventListener("pointerdown", this.onPointerDown);
@@ -68,6 +79,7 @@ export class ViewportInput {
     canvas.addEventListener("pointerup", this.onPointerEnd);
     canvas.addEventListener("pointercancel", this.onPointerEnd);
     canvas.addEventListener("lostpointercapture", this.onPointerEnd);
+    canvas.addEventListener("pointerleave", this.onPointerLeave);
     canvas.addEventListener("wheel", this.onWheel, { passive: false });
     window.addEventListener("keydown", this.onKeyDown);
     window.addEventListener("keyup", this.onKeyUp);
@@ -77,12 +89,14 @@ export class ViewportInput {
   destroy(): void {
     this.endStroke();
     this.activePenPointers.clear();
+    this.onCursor(0, 0, false);
 
     this.canvas.removeEventListener("pointerdown", this.onPointerDown);
     this.canvas.removeEventListener("pointermove", this.onPointerMove);
     this.canvas.removeEventListener("pointerup", this.onPointerEnd);
     this.canvas.removeEventListener("pointercancel", this.onPointerEnd);
     this.canvas.removeEventListener("lostpointercapture", this.onPointerEnd);
+    this.canvas.removeEventListener("pointerleave", this.onPointerLeave);
     this.canvas.removeEventListener("wheel", this.onWheel);
     window.removeEventListener("keydown", this.onKeyDown);
     window.removeEventListener("keyup", this.onKeyUp);
@@ -96,6 +110,8 @@ export class ViewportInput {
   }
 
   private readonly onPointerDown = (event: PointerEvent) => {
+    this.updateCursor(event);
+
     if (event.pointerType === "pen") {
       this.activePenPointers.add(event.pointerId);
       this.cancelTouchPointers();
@@ -125,6 +141,8 @@ export class ViewportInput {
   };
 
   private readonly onPointerMove = (event: PointerEvent) => {
+    this.updateCursor(event);
+
     if (event.pointerId === this.strokePointerId) {
       this.extendStroke(event);
       event.preventDefault();
@@ -275,6 +293,7 @@ export class ViewportInput {
 
   private readonly onWindowBlur = () => {
     this.spaceDown = false;
+    this.onCursor(0, 0, false);
 
     if (this.strokePointerId !== null) {
       this.endStroke();
@@ -292,6 +311,19 @@ export class ViewportInput {
     this.endGesture();
     this.resetTouchTapSession();
   };
+
+  private readonly onPointerLeave = () => {
+    this.onCursor(0, 0, false);
+  };
+
+  private updateCursor(event: PointerEvent): void {
+    if (event.pointerType === "touch") {
+      this.onCursor(0, 0, false);
+      return;
+    }
+
+    this.onCursor(event.offsetX, event.offsetY, true);
+  }
 
   private beginStroke(event: PointerEvent): void {
     this.endStroke();

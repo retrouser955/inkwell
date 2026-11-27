@@ -4,6 +4,20 @@ A Procreate-style raster drawing app for artists, built with Tauri 2, Svelte 5,
 TypeScript, and Vite. Target platforms are Windows desktop with a pen tablet and
 Android tablets.
 
+## What's implemented
+
+- A 2048x2048 document with a white Background layer and a transparent
+  drawing layer.
+- Viewport pan, 0.1x–32x zoom, rotation, fit-to-window, and pixelated
+  magnification above 2x.
+- Stamp-based pressure brush with smoothed input, cached soft tip, eraser mode,
+  and an in-progress stroke buffer.
+- Undo/redo with dirty-rectangle snapshots, capped at 50 entries or 200 MB.
+- Minimal UI: translucent top bar (brush/eraser, undo, redo, color), vertical
+  size and opacity sliders, HSV color picker, and a brush-size cursor.
+- Pen and mouse drawing; touch gestures for pan, pinch zoom, rotate,
+  two-finger tap undo, and three-finger tap redo.
+
 ## Requirements
 
 - Node.js and Yarn
@@ -82,3 +96,9 @@ lockfile integrity command.
 - Two-finger tap undoes and three-finger tap redoes. Two-finger navigation waits
   for 10 px of movement before it starts, so a tap does not move the view.
   Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z also undo/redo.
+- Tool state lives in `src/lib/state/tools.svelte.ts`. UI components bind to it,
+  and the page syncs it into the plain-TS brush engine.
+- The UI layer ignores pointer events outside its actual controls. The top bar,
+  slider hit areas, and color popover opt back in individually.
+- The brush cursor appears for pen hover and mouse movement and is hidden for
+  touch. The native pointer is hidden over the canvas so the ring replaces it.

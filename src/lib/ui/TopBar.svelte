@@ -1,0 +1,233 @@
+<script lang="ts">
+  import { tools } from "$lib/state/tools.svelte";
+  import ColorPicker from "./ColorPicker.svelte";
+
+  interface Props {
+    canUndo: boolean;
+    canRedo: boolean;
+    onUndo: () => void;
+    onRedo: () => void;
+  }
+
+  let { canUndo, canRedo, onUndo, onRedo }: Props = $props();
+
+  let colorOpen = $state(false);
+  let barElement = $state<HTMLElement | null>(null);
+
+  $effect(() => {
+    if (!colorOpen) return;
+
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (
+        barElement &&
+        target instanceof Node &&
+        barElement.contains(target)
+      ) {
+        return;
+      }
+      colorOpen = false;
+    };
+
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+    };
+  });
+</script>
+
+<header class="topbar" bind:this={barElement}>
+  <div class="tool-group">
+    <button
+      type="button"
+      class="icon-button"
+      class:active={tools.tool === "brush"}
+      aria-label="Brush"
+      aria-pressed={tools.tool === "brush"}
+      title="Brush"
+      onclick={() => {
+        tools.tool = "brush";
+      }}
+    >
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M4 20c3.5-.5 6-2.2 7-6l4-4 3-3 3 3-3 3-4 4c-3.8 1-5.5 3.5-6 7z"></path>
+        <path d="M14 7l3 3"></path>
+      </svg>
+    </button>
+
+    <button
+      type="button"
+      class="icon-button"
+      class:active={tools.tool === "eraser"}
+      aria-label="Eraser"
+      aria-pressed={tools.tool === "eraser"}
+      title="Eraser"
+      onclick={() => {
+        tools.tool = "eraser";
+      }}
+    >
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M5 15l6.5-6.5 6 6L13 19H8l-3-3z"></path>
+        <path d="M11.5 8.5l6 6"></path>
+      </svg>
+    </button>
+  </div>
+
+  <div class="spacer"></div>
+
+  <button
+    type="button"
+    class="icon-button"
+    aria-label="Undo"
+    title="Undo"
+    disabled={!canUndo}
+    onclick={onUndo}
+  >
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M9 7L4 12l5 5"></path>
+      <path d="M4 12h9a5 5 0 0 1 0 10h-2"></path>
+    </svg>
+  </button>
+
+  <button
+    type="button"
+    class="icon-button"
+    aria-label="Redo"
+    title="Redo"
+    disabled={!canRedo}
+    onclick={onRedo}
+  >
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M15 7l5 5-5 5"></path>
+      <path d="M20 12h-9a5 5 0 0 0 0 10h2"></path>
+    </svg>
+  </button>
+
+  <div class="color-anchor">
+    <button
+      type="button"
+      class="swatch-button"
+      aria-label="Color"
+      aria-expanded={colorOpen}
+      title="Color"
+      onclick={() => {
+        colorOpen = !colorOpen;
+      }}
+    >
+      <span
+        class="swatch-dot"
+        style={`background-color:${tools.color}`}
+      ></span>
+    </button>
+
+    {#if colorOpen}
+      <div class="popover">
+        <ColorPicker />
+      </div>
+    {/if}
+  </div>
+</header>
+
+<style>
+  .topbar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    box-sizing: border-box;
+    height: 56px;
+    padding: 0 10px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    background-color: rgba(18, 18, 18, 0.72);
+    backdrop-filter: blur(12px);
+    pointer-events: auto;
+  }
+
+  .tool-group {
+    display: flex;
+    gap: 4px;
+  }
+
+  .spacer {
+    flex: 1;
+  }
+
+  .icon-button,
+  .swatch-button {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 0;
+    border-radius: 10px;
+    outline: none;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.8);
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .icon-button:hover,
+  .swatch-button:hover {
+    background-color: rgba(255, 255, 255, 0.08);
+  }
+
+  .icon-button:focus-visible,
+  .swatch-button:focus-visible {
+    background-color: rgba(255, 255, 255, 0.12);
+  }
+
+  .icon-button.active {
+    background-color: rgba(255, 255, 255, 0.18);
+    color: #ffffff;
+  }
+
+  .icon-button:disabled {
+    opacity: 0.3;
+    cursor: default;
+  }
+
+  .icon-button:disabled:hover {
+    background: transparent;
+  }
+
+  .icon-button svg {
+    width: 22px;
+    height: 22px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .swatch-dot {
+    width: 28px;
+    height: 28px;
+    border: 2px solid rgba(255, 255, 255, 0.85);
+    border-radius: 50%;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  }
+
+  .color-anchor {
+    position: relative;
+  }
+
+  .popover {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    width: 220px;
+    padding: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 14px;
+    background-color: rgba(24, 24, 24, 0.96);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+    pointer-events: auto;
+  }
+</style>

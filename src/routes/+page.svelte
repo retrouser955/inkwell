@@ -2,7 +2,6 @@
   import {
     BrushEngine,
     DEFAULT_BRUSH_SETTINGS,
-    type BrushMode,
     type BrushSettings,
   } from "$lib/engine/brush";
   import { Document } from "$lib/engine/document";
@@ -10,18 +9,46 @@
   import { ViewportInput } from "$lib/engine/input";
   import { Canvas2DRenderer } from "$lib/engine/renderer";
   import { Viewport } from "$lib/engine/viewport";
+  import { tools } from "$lib/state/tools.svelte";
+  import BrushCursor from "$lib/ui/BrushCursor.svelte";
+  import ToolSliders from "$lib/ui/ToolSliders.svelte";
+  import TopBar from "$lib/ui/TopBar.svelte";
 
   let canvasElement = $state<HTMLCanvasElement | null>(null);
   let brushEngine = $state<BrushEngine | null>(null);
   let history = $state<History | null>(null);
   let canUndo = $state(false);
   let canRedo = $state(false);
-  let toolMode = $state<BrushMode>("brush");
-  let brushColor = $state("#1a1a1a");
-  let brushSize = $state(DEFAULT_BRUSH_SETTINGS.size);
-  let brushOpacity = $state(DEFAULT_BRUSH_SETTINGS.opacity);
+  let viewportZoom = $state(1);
+  let cursor = $state({
+    screenX: 0,
+    screenY: 0,
+    visible: false,
+  });
 
   const brushSettings: BrushSettings = { ...DEFAULT_BRUSH_SETTINGS };
+
+  let cursorDiameter = $derived(
+    Math.max(2, tools.size * viewportZoom),
+  );
+
+  const handleCursor = (
+    screenX: number,
+    screenY: number,
+    visible: boolean,
+  ) => {
+    cursor.screenX = screenX;
+    cursor.screenY = screenY;
+    cursor.visible = visible;
+  };
+
+  const undo = () => {
+    history?.undo();
+  };
+
+  const redo = () => {
+    history?.redo();
+  };
 
   $effect(() => {
     const canvas = canvasElement;
@@ -30,23 +57,30 @@
     const inkDocument = new Document(2048, 2048);
     const viewport = new Viewport();
     const renderer = new Canvas2DRenderer(canvas, inkDocument, viewport);
+
     const historyManager = new History(inkDocument, () => {
       renderer.markDirty();
       canUndo = historyManager.canUndo;
       canRedo = historyManager.canRedo;
     });
+
     const brush = new BrushEngine(
       inkDocument,
       brushSettings,
       historyManager,
       () => renderer.markDirty(),
     );
+
     const input = new ViewportInput(
       canvas,
       viewport,
       brush,
       historyManager,
-      () => renderer.markDirty(),
+      handleCursor,
+      () => {
+        renderer.markDirty();
+        viewportZoom = viewport.zoom;
+      },
     );
 
     brushEngine = brush;
@@ -74,6 +108,7 @@
           48,
         );
         hasFitted = true;
+        viewportZoom = viewport.zoom;
         renderer.markDirty();
       }
     };
@@ -93,17 +128,18 @@
       history = null;
       canUndo = false;
       canRedo = false;
+      cursor.visible = false;
     };
   });
 
   $effect(() => {
-    brushSettings.size = brushSize;
-    brushSettings.opacity = brushOpacity;
+    brushSettings.size = tools.size;
+    brushSettings.opacity = tools.opacity;
 
     const engine = brushEngine;
     if (engine) {
-      engine.color = brushColor;
-      engine.mode = toolMode;
+      engine.color = tools.color;
+      engine.mode = tools.tool;
     }
   });
 </script>
@@ -111,56 +147,20 @@
 <main class="workspace">
   <canvas class="canvas" bind:this={canvasElement}></canvas>
 
-  <div class="debug-tools">
-    <label class="debug-row">
-      <span>Color</span>
-      <input type="color" bind:value={brushColor} />
-    </label>
-    <label class="debug-row">
-      <span>Size</span>
-      <input type="range" min="1" max="256" step="1" bind:value={brushSize} />
-    </label>
-    <label class="debug-row">
-      <span>Opacity</span>
-      <input
-        type="range"
-        min="0"
-        max="1"
-        step="0.01"
-        bind:value={brushOpacity}
-      />
-    </label>
-
-    <div class="debug-actions">
-      <button
-        type="button"
-        disabled={!canUndo}
-        onclick={() => {
-          history?.undo();
-        }}>Undo</button
-      >
-      <button
-        type="button"
-        disabled={!canRedo}
-        onclick={() => {
-          history?.redo();
-        }}>Redo</button
-      >
-      <button
-        type="button"
-        class:active={toolMode === "brush"}
-        onclick={() => {
-          toolMode = "brush";
-        }}>Brush</button
-      >
-      <button
-        type="button"
-        class:active={toolMode === "eraser"}
-        onclick={() => {
-          toolMode = "eraser";
-        }}>Eraser</button
-      >
-    </div>
+  <div class="ui-layer">
+    <TopBar
+      {canUndo}
+      {canRedo}
+      onUndo={undo}
+      onRedo={redo}
+    />
+    <ToolSliders />
+    <BrushCursor
+      screenX={cursor.screenX}
+      screenY={cursor.screenY}
+      diameter={cursorDiameter}
+      visible={cursor.visible}
+    />
   </div>
 
   <span class="brand">Inkwell</span>
@@ -180,70 +180,14 @@
     width: 100%;
     height: 100%;
     touch-action: none;
+    cursor: none;
   }
 
-  .debug-tools {
+  .ui-layer {
     position: absolute;
-    top: 12px;
-    left: 12px;
+    inset: 0;
     z-index: 1;
-    display: grid;
-    gap: 6px;
-    padding: 10px 12px;
-    border-radius: 8px;
-    background-color: rgba(20, 20, 20, 0.78);
-    color: #e6e6e6;
-    font-size: 12px;
-    touch-action: auto;
-    user-select: auto;
-  }
-
-  .debug-row {
-    display: grid;
-    grid-template-columns: 52px 132px;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .debug-tools input[type="color"] {
-    width: 40px;
-    height: 24px;
-    padding: 0;
-    border: 0;
-    background: none;
-  }
-
-  .debug-tools input[type="range"] {
-    width: 132px;
-    margin: 0;
-  }
-
-  .debug-actions {
-    grid-column: 1 / -1;
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 4px;
-  }
-
-  .debug-tools button {
-    padding: 4px 6px;
-    border: 1px solid #555555;
-    border-radius: 4px;
-    background-color: #333333;
-    color: #eeeeee;
-    font: inherit;
-    font-size: 11px;
-    cursor: pointer;
-  }
-
-  .debug-tools button:disabled {
-    opacity: 0.4;
-    cursor: default;
-  }
-
-  .debug-tools button.active {
-    border-color: #6d93c9;
-    background-color: #4a6fa5;
+    pointer-events: none;
   }
 
   .brand {
