@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tools } from "$lib/state/tools.svelte";
+  import BrushPicker from "./BrushPicker.svelte";
   import ColorPicker from "./ColorPicker.svelte";
 
   interface Props {
@@ -12,10 +13,11 @@
   let { canUndo, canRedo, onUndo, onRedo }: Props = $props();
 
   let colorOpen = $state(false);
+  let brushOpen = $state(false);
   let barElement = $state<HTMLElement | null>(null);
 
   $effect(() => {
-    if (!colorOpen) return;
+    if (!colorOpen && !brushOpen) return;
 
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target;
@@ -27,33 +29,58 @@
         return;
       }
       colorOpen = false;
+      brushOpen = false;
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      colorOpen = false;
+      brushOpen = false;
     };
 
     window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown);
     };
   });
 </script>
 
 <header class="topbar" bind:this={barElement}>
   <div class="tool-group">
-    <button
-      type="button"
-      class="icon-button"
-      class:active={tools.tool === "brush"}
-      aria-label="Brush"
-      aria-pressed={tools.tool === "brush"}
-      title="Brush"
-      onclick={() => {
-        tools.tool = "brush";
-      }}
-    >
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M4 20c3.5-.5 6-2.2 7-6l4-4 3-3 3 3-3 3-4 4c-3.8 1-5.5 3.5-6 7z"></path>
-        <path d="M14 7l3 3"></path>
-      </svg>
-    </button>
+    <div class="brush-anchor">
+      <button
+        type="button"
+        class="icon-button"
+        class:active={tools.tool === "brush"}
+        aria-label="Brush library"
+        aria-expanded={brushOpen}
+        title="Brush library"
+        onclick={() => {
+          if (tools.tool !== "brush") {
+            tools.selectTool("brush");
+          }
+          colorOpen = false;
+          brushOpen = !brushOpen;
+        }}
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 20c3.5-.5 6-2.2 7-6l4-4 3-3 3 3-3 3-4 4c-3.8 1-5.5 3.5-6 7z"></path>
+          <path d="M14 7l3 3"></path>
+        </svg>
+      </button>
+
+      {#if brushOpen}
+        <div class="brush-popover">
+          <BrushPicker
+            onClose={() => {
+              brushOpen = false;
+            }}
+          />
+        </div>
+      {/if}
+    </div>
 
     <button
       type="button"
@@ -63,7 +90,9 @@
       aria-pressed={tools.tool === "eraser"}
       title="Eraser"
       onclick={() => {
-        tools.tool = "eraser";
+        tools.selectTool("eraser");
+        brushOpen = false;
+        colorOpen = false;
       }}
     >
       <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -111,6 +140,7 @@
       aria-expanded={colorOpen}
       title="Color"
       onclick={() => {
+        brushOpen = false;
         colorOpen = !colorOpen;
       }}
     >
@@ -216,6 +246,18 @@
 
   .color-anchor {
     position: relative;
+  }
+
+  .brush-anchor {
+    position: relative;
+  }
+
+  .brush-popover {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 0;
+    z-index: 4;
+    pointer-events: auto;
   }
 
   .popover {

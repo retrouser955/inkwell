@@ -13,6 +13,8 @@ Android tablets.
 - Stamp-based pressure brush driven by data-driven brush presets, with smoothed
   input, procedural round/flat/bristle/chalk/splatter tips, paper grain masking,
   eraser mode, and an in-progress stroke buffer.
+- Brush library picker grouped into Pens, Pencils, Paint, and Eraser, with
+  cached live stroke previews and per-category selection memory.
 - Undo/redo with dirty-rectangle snapshots, capped at 50 entries or 200 MB.
 - Minimal UI: translucent top bar (brush/eraser, undo, redo, color), vertical
   size and opacity sliders, HSV color picker, and a brush-size cursor.
@@ -79,8 +81,8 @@ lockfile integrity command.
   touch pointer does nothing.
 - Zoom is clamped to 0.1x–32x. Layers switch to nearest-neighbor sampling
   above 2x zoom.
-- Brush defaults: size 64 doc px, opacity 1, flow 1, hardness 0.8, spacing
-  0.1, pressure-to-size 0.8, pressure-to-opacity 0.5, smoothing 0.4.
+- The initial brush is Dip Pen. Each preset supplies its own size, opacity,
+  flow, spacing, hardness, dynamics, grain, smoothing, and blend defaults.
 - Mouse pressure is fixed at 0.5; pen pressure comes from the pointer event.
   Touch never draws, and touch is ignored while a pen is down.
 - Flow is applied per stamp. Opacity is applied once when the completed stroke
@@ -105,11 +107,8 @@ lockfile integrity command.
   touch. The native pointer is hidden over the canvas so the ring replaces it.
 - Brush behavior is data: `BrushPreset` objects live in
   `src/lib/engine/brushes/presets.ts`, and the engine reads only the active
-  preset plus the user's size, opacity, and color. `Round Pen` is the default
-  preset and reproduces the previous brush exactly.
-- Round Pen details: round tip with 0.8 hardness, 10% spacing, linear
-  pressure-to-size from 0.2 to 1, linear pressure-to-opacity from 0.5 to 1,
-  flow 1, and 0.4 smoothing.
+  preset plus the user's size, opacity, and color. The library has 16 presets
+  across Pens, Pencils, Paint, and Eraser; Dip Pen is the initial brush.
 - Jitter reduces values: `sizeJitter` and `opacityJitter` multiply by
   `1 - jitter * rand()`, and `angleJitter` deviates by up to
   `jitter * 180` degrees. `scatter` offsets each stamp by up to
@@ -150,12 +149,21 @@ lockfile integrity command.
   coarser texture). `fixed` anchors the pattern to the document origin, so
   overlapping strokes hit the same paper holes. `moving` shifts the pattern by
   a random offset per stroke using the seeded stroke PRNG.
-- Test presets `Pencil` (chalk tip, 5% spacing, tilt widens, paper grain fixed)
-  and `Charcoal` (chalk tip, rough grain moving, very low zero-pressure opacity)
-  are included. Switch `activeBrushId` to try them until a brush picker exists.
-- Five temporary test presets (`test-round`, `test-flat`, `test-bristle`,
-  `test-chalk`, `test-splatter`) exist for tablet checks one tip kind each.
-  They are not the default; switch `activeBrushId` to test them until a brush
-  picker exists.
-- `activeBrushId` lives in tool state. The UI sliders still drive the user size
-  and opacity on top of the active preset.
+- The brush library picker opens from the top-bar Brush button. It is grouped
+  by category, scrolls when needed, and each row is at least 64 px tall. The
+  Brush button also switches back to the brush tool if the eraser was active.
+- Row previews are rendered by `src/lib/engine/brushes/preview.ts` using the
+  real brush engine on a small wavy stroke. Previews use a fixed dark ink and
+  are cached per preset after the first panel open. Eraser previews draw a dark
+  band with the erased wave showing through.
+- Selecting a preset sets the size and opacity sliders to its defaults, keeps
+  the current color, switches to the brush or eraser tool based on its category,
+  and closes the panel.
+- Tool state remembers the last preset per category. The eraser tool restores
+  the last eraser preset; switching back to the brush restores the last
+  non-eraser preset. Tool switches also load the recalled preset's size and
+  opacity defaults.
+- Clicking outside the top bar or pressing Escape closes the brush panel and
+  the color popover.
+- `activeBrushId` in tool state always points at the preset currently used by
+  the engine, so the UI sliders and cursor follow the selected brush or eraser.

@@ -1,10 +1,4 @@
-export type BrushCategory =
-  | "pen"
-  | "pencil"
-  | "paint"
-  | "airbrush"
-  | "texture"
-  | "eraser";
+export type BrushCategory = "pen" | "pencil" | "paint" | "eraser";
 
 export type TipKind = "round" | "flat" | "bristle" | "chalk" | "splatter";
 
