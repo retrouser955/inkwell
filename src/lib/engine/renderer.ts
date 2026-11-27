@@ -271,7 +271,7 @@ export class Canvas2DRenderer implements Renderer {
 
       this.clearCanvas(layerContext);
       layerContext.drawImage(base.canvas, 0, 0);
-      this.drawActiveStroke(layerContext);
+      this.drawActiveStroke(layerContext, base);
       this.drawContent(target, layerCanvas, base.opacity, base.blend);
       return;
     }
@@ -282,7 +282,7 @@ export class Canvas2DRenderer implements Renderer {
 
     this.clearCanvas(groupContext);
     groupContext.drawImage(base.canvas, 0, 0);
-    if (baseHasStroke) this.drawActiveStroke(groupContext);
+    if (baseHasStroke) this.drawActiveStroke(groupContext, base);
 
     const layers = this.document.layers;
     for (let i = firstClipped; i < end; i++) {
@@ -296,7 +296,7 @@ export class Canvas2DRenderer implements Renderer {
       this.clearCanvas(clipContext);
       clipContext.drawImage(layer.canvas, 0, 0);
 
-      if (this.hasStroke(layer)) this.drawActiveStroke(clipContext);
+      if (this.hasStroke(layer)) this.drawActiveStroke(clipContext, layer);
 
       // While erasing the base, erase the clipped layers too so the preview
       // matches the base alpha they are clipped to.
@@ -327,10 +327,14 @@ export class Canvas2DRenderer implements Renderer {
     target.globalCompositeOperation = "source-over";
   }
 
-  private drawActiveStroke(target: CompositingContext): void {
+  private drawActiveStroke(target: CompositingContext, layer: Layer): void {
     this.drawStrokePixels(
       target,
-      this.document.strokeErases ? "destination-out" : "source-over",
+      this.document.strokeErases
+        ? "destination-out"
+        : layer.alphaLock
+          ? "source-atop"
+          : "source-over",
     );
   }
 

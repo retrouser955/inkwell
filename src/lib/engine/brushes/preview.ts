@@ -33,6 +33,7 @@ export function getBrushPreview(preset: BrushPreset): OffscreenCanvas {
     preset,
     history,
     () => {},
+    () => {},
   );
 
   const isEraser =

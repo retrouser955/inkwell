@@ -19,6 +19,9 @@ Android tablets.
   dirty-rect undo snapshots.
 - A layer model with stable string ids, visibility, lock, alpha lock, opacity,
   11 blend modes, clipping, and per-layer dirty versions.
+- Locked and hidden layers refuse strokes and show a toast; alpha lock confines
+  paint to existing pixels, blocks erasing, and limits smudge/blur to existing
+  pixels.
 - Undoable layer operations: add, delete, duplicate, reorder, property change,
   clear, and merge down, capped at 20 layers.
 - Layer compositing with opacity, blend modes, visibility, and clipping, cached
@@ -144,6 +147,20 @@ lockfile integrity command.
   opacity and blend mode apply to the stroke once. The eraser preview subtracts
   the stroke with `destination-out`; erasing a base also subtracts from its
   clipped layers in the preview.
+- `BrushEngine.begin` returns `false` for a locked or hidden active layer, or for
+  an eraser on an alpha-locked layer, and reports the reason through a notice
+  callback. `ViewportInput` then skips pointer capture and the stroke, so a
+  blocked press draws nothing. The page shows notices with a `$state` message and
+  a 1.5 s timeout in `Toast.svelte`.
+- Alpha lock commits strokes with `source-atop`, so paint only lands on existing
+  pixels, and takes precedence over a preset's multiply blending. The renderer
+  preview uses the same operation on its temp, so preview and commit match.
+  Erasing is refused with "Alpha lock blocks erasing".
+- Smudge and blur stamps also use `source-atop` under alpha lock, so they move or
+  soften existing pixels without adding alpha. Lock and hidden checks apply to
+  them like any other stroke.
+- `dirtyVersion` bumps when a stroke commits, on direct-tool commit, and in
+  `StrokeEntry` undo and redo, so cached thumbnails always invalidate.
 - `Document.onChange(cb)` returns an unsubscribe function. The page subscribes
   the renderer and routes brush progress through `emitChange`; history undo and
   redo also emit one change after the entry runs.

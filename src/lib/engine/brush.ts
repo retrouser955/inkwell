@@ -7,7 +7,7 @@ import type {
   PressureCurve,
   TipKind,
 } from "./brushes/types";
-import type { Document } from "./document";
+import type { Document, Layer } from "./document";
 import { StrokeEntry } from "./history";
 import type { History, Rect } from "./history";
 import { markLayerDirty } from "./layer";
@@ -34,6 +34,7 @@ export class BrushEngine {
   private readonly document: Document;
   private readonly history: History;
   private readonly onChange: () => void;
+  private readonly onNotice: (message: string) => void;
   private readonly strokeContext: OffscreenCanvasRenderingContext2D;
   private readonly grainedContext: OffscreenCanvasRenderingContext2D;
 
@@ -102,6 +103,7 @@ export class BrushEngine {
     preset: BrushPreset,
     history: History,
     onChange: () => void,
+    onNotice: (message: string) => void,
   ) {
     const strokeContext = document.strokeCanvas.getContext("2d");
     const grainedContext = document.grainedStrokeCanvas.getContext("2d");
@@ -115,18 +117,22 @@ export class BrushEngine {
     this.opacity = preset.opacity.default;
     this.history = history;
     this.onChange = onChange;
+    this.onNotice = onNotice;
     this.strokeContext = strokeContext;
     this.grainedContext = grainedContext;
   }
 
+  /** Returns false when the active layer refuses the stroke. */
   begin(
     docX: number,
     docY: number,
     pressure: number,
     tiltX: number,
     tiltY: number,
-  ): void {
+  ): boolean {
     if (this.active) this.end();
+
+    if (!this.canPaintActiveLayer()) return false;
 
     this.active = true;
     this.directTool =
@@ -137,9 +143,7 @@ export class BrushEngine {
           : null;
     this.document.strokeActive = true;
     this.document.strokeOpacity = clamp01(this.opacity);
-    this.document.strokeErases =
-      this.directTool === null &&
-      (this.mode === "eraser" || this.preset.blend === "erase");
+    this.document.strokeErases = this.strokeWillErase();
     this.strokeContext.clearRect(
       0,
       0,
@@ -186,6 +190,38 @@ export class BrushEngine {
     this.distanceToNextStamp = this.spacingDoc;
     if (!this.directTool) this.applyGrain();
     this.onChange();
+    return true;
+  }
+
+  private canPaintActiveLayer(): boolean {
+    const layer = this.document.activeLayer;
+    if (layer.locked) {
+      this.onNotice("Layer is locked");
+      return false;
+    }
+    if (!layer.visible) {
+      this.onNotice("Layer is hidden");
+      return false;
+    }
+    if (layer.alphaLock && this.strokeWillErase()) {
+      this.onNotice("Alpha lock blocks erasing");
+      return false;
+    }
+    return true;
+  }
+
+  private strokeWillErase(): boolean {
+    return (
+      this.preset.blend !== "smudge" &&
+      this.preset.blend !== "blur" &&
+      (this.mode === "eraser" || this.preset.blend === "erase")
+    );
+  }
+
+  private commitOperation(layer: Layer): GlobalCompositeOperation {
+    if (this.document.strokeErases) return "destination-out";
+    if (layer.alphaLock) return "source-atop";
+    return this.preset.blend === "multiply" ? "multiply" : "source-over";
   }
 
   extend(
@@ -291,11 +327,7 @@ export class BrushEngine {
 
       layerContext.save();
       layerContext.globalAlpha = clamp01(this.document.strokeOpacity);
-      layerContext.globalCompositeOperation = this.document.strokeErases
-        ? "destination-out"
-        : this.preset.blend === "multiply"
-          ? "multiply"
-          : "source-over";
+      layerContext.globalCompositeOperation = this.commitOperation(layer);
       layerContext.drawImage(strokeCanvas, 0, 0);
       layerContext.restore();
       markLayerDirty(layer);
@@ -707,7 +739,11 @@ export class BrushEngine {
     rotation: number,
     alpha: number,
   ): void {
+    const layer = this.document.activeLayer;
     layerContext.save();
+    if (layer.alphaLock) {
+      layerContext.globalCompositeOperation = "source-atop";
+    }
     layerContext.globalAlpha = clamp01(alpha);
 
     if (rotation === 0) {
@@ -739,7 +775,7 @@ export class BrushEngine {
     }
 
     layerContext.restore();
-    markLayerDirty(this.document.activeLayer);
+    markLayerDirty(layer);
   }
 
   private sampleCarried(
@@ -807,6 +843,8 @@ export class BrushEngine {
     const rect = this.dirtyRect();
     const backupContext = this.layerBackupContext;
 
+    markLayerDirty(layer);
+
     if (layerContext && backupContext && rect) {
       const before = backupContext.getImageData(
         rect.x,
@@ -820,7 +858,6 @@ export class BrushEngine {
         rect.width,
         rect.height,
       );
-      markLayerDirty(layer);
       this.history.push(
         new StrokeEntry(this.document, layer.id, rect, before, after),
       );

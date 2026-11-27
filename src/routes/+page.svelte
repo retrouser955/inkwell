@@ -9,6 +9,7 @@
   import { Viewport } from "$lib/engine/viewport";
   import { tools } from "$lib/state/tools.svelte";
   import BrushCursor from "$lib/ui/BrushCursor.svelte";
+  import Toast from "$lib/ui/Toast.svelte";
   import ToolSliders from "$lib/ui/ToolSliders.svelte";
   import TopBar from "$lib/ui/TopBar.svelte";
 
@@ -18,11 +19,22 @@
   let canUndo = $state(false);
   let canRedo = $state(false);
   let viewportZoom = $state(1);
+  let toastMessage = $state("");
+  let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let cursor = $state({
     screenX: 0,
     screenY: 0,
     visible: false,
   });
+
+  const showToast = (message: string) => {
+    toastMessage = message;
+    if (toastTimer !== null) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toastMessage = "";
+      toastTimer = null;
+    }, 1500);
+  };
 
   const activeBrush = $derived(getBrushPreset(tools.activeBrushId));
 
@@ -69,6 +81,7 @@
       untrack(() => getBrushPreset(tools.activeBrushId)),
       historyManager,
       () => inkDocument.emitChange(),
+      showToast,
     );
 
     const input = new ViewportInput(
@@ -123,6 +136,11 @@
       resizeObserver.disconnect();
       window.removeEventListener("resize", applySize);
       unsubscribeChange();
+      if (toastTimer !== null) {
+        clearTimeout(toastTimer);
+        toastTimer = null;
+      }
+      toastMessage = "";
       input.destroy();
       renderer.destroy();
       brushEngine = null;
@@ -162,6 +180,7 @@
       diameter={cursorDiameter}
       visible={cursor.visible}
     />
+    <Toast message={toastMessage} />
   </div>
 
   <span class="brand">Inkwell</span>

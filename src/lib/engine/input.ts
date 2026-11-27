@@ -332,16 +332,13 @@ export class ViewportInput {
       this.endPan(this.panPointerId);
     }
 
-    this.strokePointerId = event.pointerId;
-    this.setPointerCapture(event.pointerId);
-
     const docPoint = this.viewport.screenToDoc(
       event.offsetX,
       event.offsetY,
       this.scratchDocPoint,
     );
     const isPen = event.pointerType === "pen";
-    this.brush.begin(
+    const started = this.brush.begin(
       docPoint.docX,
       docPoint.docY,
       isPen ? clamp01(event.pressure) : MOUSE_PRESSURE,
@@ -349,6 +346,10 @@ export class ViewportInput {
       isPen ? event.tiltY : 0,
     );
     event.preventDefault();
+    if (!started) return;
+
+    this.strokePointerId = event.pointerId;
+    this.setPointerCapture(event.pointerId);
   }
 
   private extendStroke(event: PointerEvent): void {
