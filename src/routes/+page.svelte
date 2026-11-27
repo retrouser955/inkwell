@@ -130,9 +130,19 @@
     if (!import.meta.env.DEV) return;
 
     const runSelfTest = () => {
-      void import("$lib/dev/layerSelfTest").then(
-        ({ runLayerSelfTest }) => runLayerSelfTest(),
-      );
+      void (async () => {
+        const { runLayerSelfTest } = await import(
+          "$lib/dev/layerSelfTest"
+        );
+        runLayerSelfTest();
+
+        const { runProjectSelfTest } = await import(
+          "$lib/dev/projectSelfTest"
+        );
+        await runProjectSelfTest();
+      })().catch((error: unknown) => {
+        console.error("[self-test]", error);
+      });
     };
 
     if (new URLSearchParams(window.location.search).has("selftest")) {

@@ -71,3 +71,16 @@ Vector tools, text, animation, cloud, accounts, mobile.
 - Max 20 layers. Reject extra with a visible message.
 - Layer thumbnails are cached and regenerated only when that layer is dirty.
 - Never draw on a locked or hidden layer; show a brief toast instead.
+
+## Saving rules
+- File format code lives in src/lib/engine/project/ (pure TS, no Tauri imports).
+  Tauri filesystem access lives only in src/lib/storage/.
+- The manifest has a `version` field. Loaders must reject unknown newer versions
+  with a clear error and never crash or partially load.
+- Never write a project file directly. Write to `<name>.tmp`, then rename.
+- Encode layers one at a time (never hold all raw ImageData at once). Cache each
+  layer's PNG bytes keyed by layer.dirtyVersion.
+- Loading validates everything (manifest shape, layer file exists, image size
+  matches document size, layer count <= 20) before replacing the open document.
+- Android: use app data directories only unless a prompt says otherwise. Check
+  current Tauri 2 plugin docs for Android behavior before using a plugin API.

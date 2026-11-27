@@ -4,7 +4,7 @@ import {
   createLayer,
   markLayerDirty,
 } from "./layer";
-import type { Layer } from "./layer";
+import type { BlendMode, Layer } from "./layer";
 
 export type { BlendMode, Layer } from "./layer";
 
@@ -24,6 +24,25 @@ export type LayerProperties = Partial<
 export const MAX_LAYERS = 20;
 const CANVAS_BYTES_PER_PIXEL = 4;
 
+/** Layer data used when constructing a document that was loaded from a file. */
+export interface DocumentLayerInit {
+  id: string;
+  name: string;
+  canvas: OffscreenCanvas;
+  visible: boolean;
+  locked: boolean;
+  alphaLock: boolean;
+  opacity: number;
+  blend: BlendMode;
+  clipped: boolean;
+}
+
+export interface DocumentInit {
+  /** Bottom-to-top, with at least one layer. */
+  layers: DocumentLayerInit[];
+  activeLayerId: string;
+}
+
 export class Document {
   readonly width: number;
   readonly height: number;
@@ -42,9 +61,38 @@ export class Document {
   private nextLayerId = 0;
   private nextLayerNumber = 1;
 
-  constructor(width = 2048, height = 2048) {
+  constructor(width = 2048, height = 2048, init?: DocumentInit) {
     this.width = width;
     this.height = height;
+    this.strokeCanvas = new OffscreenCanvas(width, height);
+    this.grainedStrokeCanvas = new OffscreenCanvas(width, height);
+
+    if (init) {
+      if (init.layers.length === 0) {
+        throw new Error("A document needs at least one layer.");
+      }
+
+      for (const layer of init.layers) {
+        this.layers.push({
+          id: layer.id,
+          name: layer.name,
+          canvas: layer.canvas,
+          visible: layer.visible,
+          locked: layer.locked,
+          alphaLock: layer.alphaLock,
+          opacity: clamp01(layer.opacity),
+          blend: layer.blend,
+          clipped: layer.clipped,
+          dirtyVersion: 0,
+        });
+      }
+
+      this.activeLayerId = this.getLayer(init.activeLayerId)
+        ? init.activeLayerId
+        : this.layers[this.layers.length - 1].id;
+      this.restoreCounters();
+      return;
+    }
 
     const background = createLayer(this.newLayerId(), width, height, {
       name: "Background",
@@ -54,8 +102,6 @@ export class Document {
 
     this.layers.push(background, layer1);
     this.activeLayerId = layer1.id;
-    this.strokeCanvas = new OffscreenCanvas(width, height);
-    this.grainedStrokeCanvas = new OffscreenCanvas(width, height);
   }
 
   get activeLayer(): Layer {
@@ -372,6 +418,32 @@ export class Document {
 
   private newLayerId(): string {
     return `layer-${this.nextLayerId++}`;
+  }
+
+  /**
+   * Advances the id and name counters past everything a loaded document
+   * already uses, so later additions never collide with restored layers.
+   */
+  private restoreCounters(): void {
+    let maxId = -1;
+    let maxName = 0;
+
+    for (const layer of this.layers) {
+      const idMatch = /^layer-(\d+)$/.exec(layer.id);
+      if (idMatch) {
+        const id = Number(idMatch[1]);
+        if (Number.isSafeInteger(id)) maxId = Math.max(maxId, id);
+      }
+
+      const nameMatch = /^Layer (\d+)$/.exec(layer.name);
+      if (nameMatch) {
+        const name = Number(nameMatch[1]);
+        if (Number.isSafeInteger(name)) maxName = Math.max(maxName, name);
+      }
+    }
+
+    this.nextLayerId = maxId + 1;
+    this.nextLayerNumber = maxName + 1;
   }
 
   private nextLayerName(): string {

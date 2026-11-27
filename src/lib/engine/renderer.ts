@@ -12,10 +12,6 @@ export interface Renderer {
   destroy(): void;
 }
 
-type CompositingContext =
-  | CanvasRenderingContext2D
-  | OffscreenCanvasRenderingContext2D;
-
 const BACKGROUND_COLOR = "#2b2b2b";
 const SHADOW_BLUR = 24;
 const SHADOW_OFFSET_Y = 8;
@@ -23,6 +19,182 @@ const PIXELATED_ZOOM = 2;
 
 const FNV_OFFSET_BASIS = 2166136261 | 0;
 const FNV_PRIME = 16777619;
+
+/** Document-sized scratch canvases shared by every composite pass. */
+export interface CompositeBuffers {
+  group: OffscreenCanvas;
+  groupContext: OffscreenCanvasRenderingContext2D;
+  clip: OffscreenCanvas;
+  clipContext: OffscreenCanvasRenderingContext2D;
+  layer: OffscreenCanvas;
+  layerContext: OffscreenCanvasRenderingContext2D;
+}
+
+export function createCompositeBuffers(
+  width: number,
+  height: number,
+): CompositeBuffers | null {
+  const group = new OffscreenCanvas(width, height);
+  const groupContext = group.getContext("2d");
+  const clip = new OffscreenCanvas(width, height);
+  const clipContext = clip.getContext("2d");
+  const layer = new OffscreenCanvas(width, height);
+  const layerContext = layer.getContext("2d");
+
+  if (!groupContext || !clipContext || !layerContext) return null;
+
+  return { group, groupContext, clip, clipContext, layer, layerContext };
+}
+
+/**
+ * Flattens the layer stack bottom-to-top into `target`. Shared by the on-screen
+ * renderer and project thumbnails, so both use identical blending and clipping.
+ */
+export function compositeDocument(
+  document: Document,
+  target: OffscreenCanvasRenderingContext2D,
+  buffers: CompositeBuffers,
+): void {
+  clearCanvas(document, target);
+
+  // A group is one non-clipped base plus the clipped layers right above it.
+  const layers = document.layers;
+  let index = 0;
+  while (index < layers.length) {
+    let end = index + 1;
+    while (end < layers.length && layers[end].clipped) end++;
+
+    drawGroup(document, layers[index], index + 1, end, target, buffers);
+    index = end;
+  }
+}
+
+function drawGroup(
+  document: Document,
+  base: Layer,
+  firstClipped: number,
+  end: number,
+  target: OffscreenCanvasRenderingContext2D,
+  buffers: CompositeBuffers,
+): void {
+  if (!base.visible) return;
+
+  const baseHasStroke = hasStroke(document, base);
+
+  if (firstClipped >= end) {
+    if (!baseHasStroke) {
+      drawContent(target, base.canvas, base.opacity, base.blend);
+      return;
+    }
+
+    // A solo layer with an in-progress stroke is combined on a temp copy so
+    // the stroke inherits the layer's opacity and blend mode once.
+    const layerContext = buffers.layerContext;
+    clearCanvas(document, layerContext);
+    layerContext.drawImage(base.canvas, 0, 0);
+    drawActiveStroke(document, layerContext, base);
+    drawContent(target, buffers.layer, base.opacity, base.blend);
+    return;
+  }
+
+  const groupContext = buffers.groupContext;
+  clearCanvas(document, groupContext);
+  groupContext.drawImage(base.canvas, 0, 0);
+  if (baseHasStroke) drawActiveStroke(document, groupContext, base);
+
+  const layers = document.layers;
+  for (let i = firstClipped; i < end; i++) {
+    const layer = layers[i];
+    if (!layer.visible) continue;
+
+    const clipContext = buffers.clipContext;
+    clearCanvas(document, clipContext);
+    clipContext.drawImage(layer.canvas, 0, 0);
+
+    if (hasStroke(document, layer)) {
+      drawActiveStroke(document, clipContext, layer);
+    }
+
+    // While erasing the base, erase the clipped layers too so the preview
+    // matches the base alpha they are clipped to.
+    if (baseHasStroke && document.strokeErases) {
+      drawStrokePixels(document, clipContext, "destination-out");
+    }
+
+    clipContext.globalCompositeOperation = "destination-in";
+    clipContext.drawImage(base.canvas, 0, 0);
+    clipContext.globalCompositeOperation = "source-over";
+
+    drawContent(groupContext, buffers.clip, layer.opacity, layer.blend);
+  }
+
+  drawContent(target, buffers.group, base.opacity, base.blend);
+}
+
+function drawContent(
+  target: OffscreenCanvasRenderingContext2D,
+  content: CanvasImageSource,
+  opacity: number,
+  blend: Layer["blend"],
+): void {
+  target.globalAlpha = clamp01(opacity);
+  target.globalCompositeOperation = blendToCompositeOperation(blend);
+  target.drawImage(content, 0, 0);
+  target.globalAlpha = 1;
+  target.globalCompositeOperation = "source-over";
+}
+
+function drawActiveStroke(
+  document: Document,
+  target: OffscreenCanvasRenderingContext2D,
+  layer: Layer,
+): void {
+  drawStrokePixels(
+    document,
+    target,
+    document.strokeErases
+      ? "destination-out"
+      : layer.alphaLock
+        ? "source-atop"
+        : "source-over",
+  );
+}
+
+function drawStrokePixels(
+  document: Document,
+  target: OffscreenCanvasRenderingContext2D,
+  operation: GlobalCompositeOperation,
+): void {
+  target.globalAlpha = clamp01(document.strokeOpacity);
+  target.globalCompositeOperation = operation;
+  target.drawImage(
+    document.strokeGrained
+      ? document.grainedStrokeCanvas
+      : document.strokeCanvas,
+    0,
+    0,
+  );
+  target.globalAlpha = 1;
+  target.globalCompositeOperation = "source-over";
+}
+
+function hasStroke(document: Document, layer: Layer): boolean {
+  return (
+    document.strokeActive &&
+    layer.visible &&
+    layer.id === document.activeLayerId
+  );
+}
+
+function clearCanvas(
+  document: Document,
+  context: OffscreenCanvasRenderingContext2D,
+): void {
+  context.setTransform(1, 0, 0, 1, 0, 0);
+  context.globalAlpha = 1;
+  context.globalCompositeOperation = "source-over";
+  context.clearRect(0, 0, document.width, document.height);
+}
 
 /**
  * Composites the layer stack into a reused document-sized canvas, then draws
@@ -38,12 +210,7 @@ export class Canvas2DRenderer implements Renderer {
 
   private documentCanvas: OffscreenCanvas | null = null;
   private documentContext: OffscreenCanvasRenderingContext2D | null = null;
-  private groupCanvas: OffscreenCanvas | null = null;
-  private groupContext: OffscreenCanvasRenderingContext2D | null = null;
-  private clipCanvas: OffscreenCanvas | null = null;
-  private clipContext: OffscreenCanvasRenderingContext2D | null = null;
-  private layerCanvas: OffscreenCanvas | null = null;
-  private layerContext: OffscreenCanvasRenderingContext2D | null = null;
+  private buffers: CompositeBuffers | null = null;
 
   private compositeSignature = 0;
   private compositeValid = false;
@@ -199,15 +366,10 @@ export class Canvas2DRenderer implements Renderer {
 
     this.documentCanvas = new OffscreenCanvas(width, height);
     this.documentContext = this.documentCanvas.getContext("2d");
-    this.groupCanvas = new OffscreenCanvas(width, height);
-    this.groupContext = this.groupCanvas.getContext("2d");
-    this.clipCanvas = new OffscreenCanvas(width, height);
-    this.clipContext = this.clipCanvas.getContext("2d");
-    this.layerCanvas = new OffscreenCanvas(width, height);
-    this.layerContext = this.layerCanvas.getContext("2d");
+    this.buffers = createCompositeBuffers(width, height);
     this.compositeValid = false;
 
-    return this.documentContext !== null;
+    return this.documentContext !== null && this.buffers !== null;
   }
 
   /**
@@ -231,145 +393,10 @@ export class Canvas2DRenderer implements Renderer {
 
   private composite(): void {
     const target = this.documentContext;
-    if (!target) return;
+    const buffers = this.buffers;
+    if (!target || !buffers) return;
 
-    this.clearCanvas(target);
-
-    // A group is one non-clipped base plus the clipped layers right above it.
-    const layers = this.document.layers;
-    let index = 0;
-    while (index < layers.length) {
-      let end = index + 1;
-      while (end < layers.length && layers[end].clipped) end++;
-
-      this.drawGroup(layers[index], index + 1, end, target);
-      index = end;
-    }
-  }
-
-  private drawGroup(
-    base: Layer,
-    firstClipped: number,
-    end: number,
-    target: CompositingContext,
-  ): void {
-    if (!base.visible) return;
-
-    const baseHasStroke = this.hasStroke(base);
-
-    if (firstClipped >= end) {
-      if (!baseHasStroke) {
-        this.drawContent(target, base.canvas, base.opacity, base.blend);
-        return;
-      }
-
-      // A solo layer with an in-progress stroke is combined on a temp copy so
-      // the stroke inherits the layer's opacity and blend mode once.
-      const layerContext = this.layerContext;
-      const layerCanvas = this.layerCanvas;
-      if (!layerContext || !layerCanvas) return;
-
-      this.clearCanvas(layerContext);
-      layerContext.drawImage(base.canvas, 0, 0);
-      this.drawActiveStroke(layerContext, base);
-      this.drawContent(target, layerCanvas, base.opacity, base.blend);
-      return;
-    }
-
-    const groupContext = this.groupContext;
-    const groupCanvas = this.groupCanvas;
-    if (!groupContext || !groupCanvas) return;
-
-    this.clearCanvas(groupContext);
-    groupContext.drawImage(base.canvas, 0, 0);
-    if (baseHasStroke) this.drawActiveStroke(groupContext, base);
-
-    const layers = this.document.layers;
-    for (let i = firstClipped; i < end; i++) {
-      const layer = layers[i];
-      if (!layer.visible) continue;
-
-      const clipContext = this.clipContext;
-      const clipCanvas = this.clipCanvas;
-      if (!clipContext || !clipCanvas) continue;
-
-      this.clearCanvas(clipContext);
-      clipContext.drawImage(layer.canvas, 0, 0);
-
-      if (this.hasStroke(layer)) this.drawActiveStroke(clipContext, layer);
-
-      // While erasing the base, erase the clipped layers too so the preview
-      // matches the base alpha they are clipped to.
-      if (baseHasStroke && this.document.strokeErases) {
-        this.drawStrokePixels(clipContext, "destination-out");
-      }
-
-      clipContext.globalCompositeOperation = "destination-in";
-      clipContext.drawImage(base.canvas, 0, 0);
-      clipContext.globalCompositeOperation = "source-over";
-
-      this.drawContent(groupContext, clipCanvas, layer.opacity, layer.blend);
-    }
-
-    this.drawContent(target, groupCanvas, base.opacity, base.blend);
-  }
-
-  private drawContent(
-    target: CompositingContext,
-    content: CanvasImageSource,
-    opacity: number,
-    blend: Layer["blend"],
-  ): void {
-    target.globalAlpha = clamp01(opacity);
-    target.globalCompositeOperation = blendToCompositeOperation(blend);
-    target.drawImage(content, 0, 0);
-    target.globalAlpha = 1;
-    target.globalCompositeOperation = "source-over";
-  }
-
-  private drawActiveStroke(target: CompositingContext, layer: Layer): void {
-    this.drawStrokePixels(
-      target,
-      this.document.strokeErases
-        ? "destination-out"
-        : layer.alphaLock
-          ? "source-atop"
-          : "source-over",
-    );
-  }
-
-  private drawStrokePixels(
-    target: CompositingContext,
-    operation: GlobalCompositeOperation,
-  ): void {
-    const document = this.document;
-    target.globalAlpha = clamp01(document.strokeOpacity);
-    target.globalCompositeOperation = operation;
-    target.drawImage(
-      document.strokeGrained
-        ? document.grainedStrokeCanvas
-        : document.strokeCanvas,
-      0,
-      0,
-    );
-    target.globalAlpha = 1;
-    target.globalCompositeOperation = "source-over";
-  }
-
-  private hasStroke(layer: Layer): boolean {
-    const document = this.document;
-    return (
-      document.strokeActive &&
-      layer.visible &&
-      layer.id === document.activeLayerId
-    );
-  }
-
-  private clearCanvas(context: CompositingContext): void {
-    context.setTransform(1, 0, 0, 1, 0, 0);
-    context.globalAlpha = 1;
-    context.globalCompositeOperation = "source-over";
-    context.clearRect(0, 0, this.document.width, this.document.height);
+    compositeDocument(this.document, target, buffers);
   }
 
   private layerSignature(): number {

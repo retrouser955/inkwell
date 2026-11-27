@@ -38,6 +38,11 @@ Android tablets.
   and a layer-count guard in the panel header.
 - A dev-only layer undo self-test that checks every layer operation, undo, and
   redo against layer state and pixel hashes.
+- An in-memory `.inkwell` project format: validated manifest, cached PNG layer
+  encoding, a flattened thumbnail, zip packing, and a loader that builds a new
+  document without touching the open one.
+- A dev-only project round-trip self-test that saves a three-layer document,
+  loads it back, and compares layer properties and pixel hashes.
 - Minimal UI: translucent top bar (brush/eraser, undo, redo, color), vertical
   size and opacity sliders, HSV color picker, and a brush-size cursor.
 - Pen and mouse drawing; touch gestures for pan, pinch zoom, rotate,
@@ -297,3 +302,33 @@ lockfile integrity command.
   reused; per-stamp work is limited to the stamp bounding box. Scatter and
   other dynamics still apply. The picker previews for tools prefill a striped
   layer so the smudge/blur effect is visible.
+- `.inkwell` is a zip with `manifest.json` (deflate level 6) plus
+  `layers/<id>.png` and `thumbnail.png` (stored at level 0 because PNG is
+  already compressed). Layer entries follow the document's bottom-to-top order.
+- Manifest format version 1 uses `app: "inkwell"`. Validation rejects newer
+  versions with a dedicated message, a foreign app, wrong field types,
+  duplicate or empty layer ids, more than 20 layers, sizes outside 64..8192,
+  unknown blend modes, opacity outside 0..1, non-date ISO fields, an active
+  layer id that is not in the stack, and a layer `file` that is not exactly
+  `layers/<id>.png` (so a malicious zip cannot point outside its own paths).
+- Layer PNG bytes are cached in a `WeakMap<Layer, {version, bytes}>` keyed by
+  `dirtyVersion`; saving an unchanged layer reuses the previous encoding.
+- `Document`'s constructor accepts optional loaded layer data, preserving layer
+  ids, order, and properties. The next-id and next-name counters advance past
+  everything restored, so later added layers never collide with loaded ones.
+  Loading attaches no history; the current document is never mutated.
+- The loader validates the manifest, checks every layer file exists, decodes
+  PNGs with `createImageBitmap`, and rejects mismatched dimensions before
+  constructing the new document. Errors carry user-readable messages.
+- Thumbnails use `compositeDocument`, the same clipping/blend pass as
+  `Canvas2DRenderer`, without the viewport or drop shadow, then scale the
+  flattened result to at most 320 px on the long edge.
+- `loadFromBytes` returns the validated manifest as `meta`, so callers get
+  `createdAt` and `modifiedAt` along with the document. `saveToBytes` stamps
+  `modifiedAt` with the current time.
+- The project self-test runs on `?selftest` or F3 after the layer self-test. It
+  builds a 64x64 document with three layers that differ in blend, opacity,
+  lock, alpha lock, clipping, and visibility, round-trips it through
+  `saveToBytes`/`loadFromBytes`, and checks properties and FNV pixel hashes. It
+  also checks that the layer PNG cache is reused and that `validateManifest`
+  rejects malformed manifests.
