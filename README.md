@@ -1,0 +1,57 @@
+# Inkwell
+
+A Procreate-style raster drawing app for artists, built with Tauri 2, Svelte 5,
+TypeScript, and Vite. Target platforms are Windows desktop with a pen tablet and
+Android tablets.
+
+## Requirements
+
+- Node.js and Yarn
+- Rust (stable) with the Tauri prerequisites for your platform
+- For Android: Android Studio or the Android SDK command-line tools, Android
+  SDK Platform 37, build-tools 37.0.0, NDK r27, and a JDK 17+ with `JAVA_HOME`,
+  `ANDROID_HOME`, and `NDK_HOME` set
+
+## Run on desktop
+
+```sh
+yarn
+yarn tauri dev
+```
+
+## Run on Android
+
+Initialize the Android project once (writes `src-tauri/gen/android`):
+
+```sh
+yarn tauri android init
+```
+
+On Windows, enable **Developer Mode** (Settings → System → For developers)
+before building. Tauri links the compiled Rust library into the Android
+project with a symbolic link, which Windows only allows in Developer Mode.
+
+Connect a physical tablet with USB debugging enabled (or start an emulator),
+then run:
+
+```sh
+yarn tauri android dev
+```
+
+Build an installable APK:
+
+```sh
+yarn tauri android build
+```
+
+## Checks
+
+```sh
+yarn run check
+yarn build
+```
+
+`yarn run check` is used because Yarn 1 reserves `yarn check` for its own
+lockfile integrity command.
+
+## Decisions

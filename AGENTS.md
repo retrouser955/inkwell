@@ -1,0 +1,54 @@
+# Project: Inkwell, a Procreate-style drawing app for artists
+
+Raster painting app for Windows desktop with a pen tablet (Wacom/Huion/XP-Pen).
+Tauri 2 + Svelte 5 + TypeScript + Vite. Package manager: YARN (never npm or pnpm).
+
+## Commands
+- Install: `yarn`
+- Typecheck: `yarn check`
+- Build: `yarn build`
+- Dev: `yarn tauri dev`
+
+## Working rules
+- Work in small steps. Do only what the current prompt asks. Do not refactor
+  unrelated files or add features that were not requested.
+- After each step run `yarn check`. Fix all errors before continuing.
+- If a command fails, read the full error, then fix the cause. Do not guess.
+- Do not ask questions. Pick the simpler option and record it in README.md
+  under "Decisions".
+- Commit at the end of each prompt with a clear message.
+
+## Code rules
+- Svelte 5 runes ONLY: $state, $derived, $effect, $props. No `$:`, no stores,
+  no `export let`.
+- TypeScript strict. No `any` without a comment explaining why.
+- Pointer Events only. Use getCoalescedEvents() for strokes. Call
+  setPointerCapture on pointerdown.
+- Drawing logic lives in src/lib/engine (plain TS, no Svelte imports).
+  Svelte components only render UI and forward input.
+- No allocation in hot paths (pointermove, stamping). Reuse buffers and objects.
+- Pixels are the source of truth. Each layer is an OffscreenCanvas.
+- Renderer sits behind an interface so WebGL2 can replace Canvas 2D later.
+- Name coordinates explicitly: docX/docY (canvas pixels), screenX/screenY.
+
+## Windows / pen rules
+- CSS on the app root: touch-action: none; user-select: none;
+  overscroll-behavior: none. Prevent the default context menu.
+- Block WebView2 browser behaviors that interfere: Ctrl+wheel page zoom,
+  F5/Ctrl+R reload (in production builds), and pinch zoom.
+- Input is pen and mouse. Touch is ignored for drawing.
+- Pen: use event.pressure, tiltX, tiltY. Pen eraser end (event.buttons & 32)
+  switches to the eraser while in use.
+- Pen hover (pointermove with buttons === 0 and pointerType "pen") must update
+  the brush cursor.
+- Pen barrel button (event.button === 2 / buttons & 2) must not open a context
+  menu.
+
+## Folder layout
+src/lib/engine/   pure TS: viewport, brush, history, renderer
+src/lib/state/    Svelte rune state classes (*.svelte.ts)
+src/lib/ui/       Svelte components
+src-tauri/        Rust side, keep minimal
+
+## Out of scope unless asked
+Vector tools, text, animation, cloud, accounts, mobile.
