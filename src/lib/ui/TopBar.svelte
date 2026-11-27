@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tools } from "$lib/state/tools.svelte";
+  import { project } from "$lib/state/project.svelte";
   import BrushPicker from "./BrushPicker.svelte";
   import ColorPicker from "./ColorPicker.svelte";
   import LayersPanel from "./LayersPanel.svelte";
@@ -10,9 +11,21 @@
     onUndo: () => void;
     onRedo: () => void;
     onNotice: (message: string) => void;
+    onOpenLastProject?: () => void;
   }
 
-  let { canUndo, canRedo, onUndo, onRedo, onNotice }: Props = $props();
+  let {
+    canUndo,
+    canRedo,
+    onUndo,
+    onRedo,
+    onNotice,
+    onOpenLastProject = () => {},
+  }: Props = $props();
+
+  const saveStatus = $derived(
+    project.saving ? "Saving..." : project.dirty ? "Unsaved" : "Saved",
+  );
 
   let colorOpen = $state(false);
   let brushOpen = $state(false);
@@ -110,6 +123,44 @@
   </div>
 
   <div class="spacer"></div>
+
+  {#if import.meta.env.DEV}
+    <button
+      type="button"
+      class="dev-button"
+      title="Load the most recently modified saved project"
+      onclick={onOpenLastProject}
+    >
+      Open last project
+    </button>
+  {/if}
+
+  <span
+    class="save-status"
+    class:saving={project.saving}
+    class:unsaved={project.dirty && !project.saving}
+    class:error={project.error.length > 0}
+    title={project.error || saveStatus}
+  >
+    {saveStatus}
+  </span>
+
+  <button
+    type="button"
+    class="icon-button"
+    aria-label="Save project"
+    title="Save (Ctrl+S)"
+    disabled={project.saving}
+    onclick={() => {
+      void project.saveNow();
+    }}
+  >
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M5 4h11l3 3v13H5V4z"></path>
+      <path d="M8 4v5h7V4"></path>
+      <path d="M8 20v-6h8v6"></path>
+    </svg>
+  </button>
 
   <button
     type="button"
@@ -215,6 +266,45 @@
 
   .spacer {
     flex: 1;
+  }
+
+  .save-status {
+    min-width: 68px;
+    color: rgba(255, 255, 255, 0.55);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    white-space: nowrap;
+    user-select: none;
+  }
+
+  .save-status.unsaved {
+    color: rgba(255, 205, 120, 0.9);
+  }
+
+  .save-status.saving {
+    color: rgba(140, 195, 255, 0.9);
+  }
+
+  .save-status.error {
+    color: #ff8a80;
+  }
+
+  .dev-button {
+    height: 32px;
+    padding: 0 10px;
+    border: 1px dashed rgba(255, 255, 255, 0.3);
+    border-radius: 8px;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.7);
+    font-size: 12px;
+    white-space: nowrap;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .dev-button:hover {
+    background-color: rgba(255, 255, 255, 0.08);
   }
 
   .icon-button,

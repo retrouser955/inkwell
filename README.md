@@ -36,13 +36,20 @@ Android tablets.
   alpha lock, clipping, opacity and blend controls, and drag-to-reorder.
 - Keyboard layer shortcuts (Ctrl/Cmd+Shift+N, Ctrl/Cmd+J, Ctrl/Cmd+E, Delete)
   and a layer-count guard in the panel header.
-- A dev-only layer undo self-test that checks every layer operation, undo, and
-  redo against layer state and pixel hashes.
 - An in-memory `.inkwell` project format: validated manifest, cached PNG layer
   encoding, a flattened thumbnail, zip packing, and a loader that builds a new
   document without touching the open one.
 - A dev-only project round-trip self-test that saves a three-layer document,
   loads it back, and compares layer properties and pixel hashes.
+- Project storage in the app local data folder (`projects/<id>/`) with
+  `project.inkwell`, a separate gallery `thumbnail.png`, and `meta.json`, all
+  written through temp files and renamed into place.
+- Autosave four seconds after the last change, plus saves when the window is
+  hidden or unloaded, Ctrl+S, and a manual Save button.
+- A top-bar save status ("Saved", "Saving...", "Unsaved") and a dev-only "Open
+  last project" button that loads the most recently modified project.
+- A dev-only layer undo self-test that checks every layer operation, undo, and
+  redo against layer state and pixel hashes.
 - Minimal UI: translucent top bar (brush/eraser, undo, redo, color), vertical
   size and opacity sliders, HSV color picker, and a brush-size cursor.
 - Pen and mouse drawing; touch gestures for pan, pinch zoom, rotate,
@@ -332,3 +339,47 @@ lockfile integrity command.
   `saveToBytes`/`loadFromBytes`, and checks properties and FNV pixel hashes. It
   also checks that the layer PNG cache is reused and that `validateManifest`
   rejects malformed manifests.
+- Project folders live at `$APPLOCALDATA/projects/<id>/` and contain
+  `project.inkwell`, `thumbnail.png`, and `meta.json`. The `.tmp` + rename
+  pattern is used for all three. `rename` replaces an existing file on most
+  platforms; if it fails and the destination exists, the destination is removed
+  and the rename retried, as requested. A crash can therefore leave a `.tmp`
+  file behind, which the next save overwrites.
+- The fs capability does not use `fs:default`, because its app-directory read
+  scope is broader than this feature. Read, write, read/write-text, rename,
+  remove, mkdir, readDir, and exists are each granted only
+  `$APPLOCALDATA/projects` and `$APPLOCALDATA/projects/**`. The bare folder is
+  included so it can be created, listed, and removed; everything below it is
+  covered by the recursive glob.
+- Android: `$APPLOCALDATA` is internal app storage, so the fs plugin works
+  without `READ/WRITE_EXTERNAL_STORAGE` permissions. Swiping the app away may
+  not deliver `pagehide` or `visibilitychange`, so the four-second autosave is
+  the durable save path; the hide/unload hooks are best-effort extras.
+- `saveProject` builds the zip and standalone thumbnail in memory before
+  writing anything, so a failed encode leaves the previous project untouched.
+  The thumbnail is composited twice per save (once for the zip, once for the
+  gallery file), which keeps `saveToBytes` self-contained at a small cost.
+- `SaveMeta` now accepts an optional `modifiedAt`, so the zip manifest and
+  `meta.json` record the same save timestamp. `saveProject` supplies it.
+- `listProjects` sorts by `meta.json` `modifiedAt`, newest first. A folder with a
+  missing or malformed `meta.json`, or without `project.inkwell`, is logged and
+  skipped. An unreadable thumbnail is logged but does not hide an otherwise
+  valid project. Metadata ids must match their folder name.
+- Renaming updates only `meta.json`; the name inside the zip is rewritten on the
+  next save. Loading prefers the stored display name while keeping the
+  manifest's pixels, size, and `createdAt`. Duplicating copies the project zip
+  and thumbnail into a new UUID folder with the name `<name> copy` and fresh
+  timestamps.
+- Autosave uses a 4 s debounce from the last document change event. A version
+  counter captured at save start decides whether the save is still current, so
+  a change during encoding keeps the project dirty. Saves never overlap; if a
+  save is running and the debounce fires, one follow-up save runs as soon as the
+  first finishes. A failed save sets `error`, stays dirty, and is retried by the
+  next change or a manual save rather than in a tight loop.
+- A brand-new document starts clean and shows "Saved" until the first change,
+  which matches "save it on first change". The dev-only "Open last project"
+  button replaces the current document without prompting; the gallery will add
+  unsaved-change handling later.
+- The top bar shows the save status before the undo controls, with "Saving..."
+  taking priority over "Unsaved". `error` is shown as a red status and its text
+  is available as the status tooltip.

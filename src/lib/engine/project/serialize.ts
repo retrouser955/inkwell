@@ -19,6 +19,7 @@ export interface SaveMeta {
   id: string;
   name: string;
   createdAt: string;
+  modifiedAt?: string;
 }
 
 interface CachedPng {
@@ -133,7 +134,7 @@ export async function saveToBytes(
     width: doc.width,
     height: doc.height,
     createdAt: meta.createdAt,
-    modifiedAt: new Date().toISOString(),
+    modifiedAt: meta.modifiedAt ?? new Date().toISOString(),
     activeLayerId: doc.activeLayerId,
     layers,
   };
