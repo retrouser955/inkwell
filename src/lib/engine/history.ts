@@ -1,4 +1,5 @@
 import type { Document } from "./document";
+import { markLayerDirty } from "./layer";
 
 export interface Rect {
   x: number;
@@ -8,14 +9,10 @@ export interface Rect {
 }
 
 export interface HistoryEntry {
-  layerId: number;
-  rect: Rect;
-  before: ImageData;
-  after: ImageData;
-}
-
-interface StoredHistoryEntry extends HistoryEntry {
-  bytes: number;
+  readonly label: string;
+  readonly bytes: number;
+  undo(): void;
+  redo(): void;
 }
 
 const MAX_HISTORY_ENTRIES = 50;
@@ -24,13 +21,14 @@ const MAX_HISTORY_BYTES = 200 * 1024 * 1024;
 export class History {
   private readonly document: Document;
   private readonly onChange: () => void;
-  private readonly entries: StoredHistoryEntry[] = [];
+  private readonly entries: HistoryEntry[] = [];
   private index = 0;
   private totalBytes = 0;
 
   constructor(document: Document, onChange: () => void) {
     this.document = document;
     this.onChange = onChange;
+    document.attachHistory(this);
   }
 
   get canUndo(): boolean {
@@ -42,15 +40,11 @@ export class History {
   }
 
   push(entry: HistoryEntry): void {
-    if (entry.rect.width <= 0 || entry.rect.height <= 0) return;
-
     this.truncateRedo();
 
-    const bytes =
-      entry.before.data.byteLength + entry.after.data.byteLength;
-    this.entries.push({ ...entry, bytes });
+    this.entries.push(entry);
     this.index = this.entries.length;
-    this.totalBytes += bytes;
+    this.totalBytes += entry.bytes;
 
     this.trim();
 
@@ -60,9 +54,9 @@ export class History {
   undo(): boolean {
     if (this.document.strokeActive || this.index === 0) return false;
 
+    this.entries[this.index - 1].undo();
     this.index--;
-    const entry = this.entries[this.index];
-    this.restore(entry, entry.before);
+    this.document.emitChange();
     this.onChange();
     return true;
   }
@@ -75,23 +69,11 @@ export class History {
       return false;
     }
 
-    const entry = this.entries[this.index];
-    this.restore(entry, entry.after);
+    this.entries[this.index].redo();
     this.index++;
+    this.document.emitChange();
     this.onChange();
     return true;
-  }
-
-  private restore(entry: StoredHistoryEntry, image: ImageData): void {
-    for (const layer of this.document.layers) {
-      if (layer.id !== entry.layerId) continue;
-
-      const context = layer.canvas.getContext("2d");
-      if (!context) return;
-
-      context.putImageData(image, entry.rect.x, entry.rect.y);
-      return;
-    }
   }
 
   private truncateRedo(): void {
@@ -114,5 +96,48 @@ export class History {
       this.totalBytes -= removed.bytes;
       if (this.index > 0) this.index--;
     }
+  }
+}
+
+/** Pixel snapshot of the dirty rectangle a stroke painted. */
+export class StrokeEntry implements HistoryEntry {
+  readonly label = "Stroke";
+  readonly bytes: number;
+  private readonly document: Document;
+  private readonly layerId: string;
+  private readonly rect: Rect;
+  private readonly before: ImageData;
+  private readonly after: ImageData;
+
+  constructor(
+    document: Document,
+    layerId: string,
+    rect: Rect,
+    before: ImageData,
+    after: ImageData,
+  ) {
+    this.document = document;
+    this.layerId = layerId;
+    this.rect = rect;
+    this.before = before;
+    this.after = after;
+    this.bytes = before.data.byteLength + after.data.byteLength;
+  }
+
+  undo(): void {
+    this.restore(this.before);
+  }
+
+  redo(): void {
+    this.restore(this.after);
+  }
+
+  private restore(image: ImageData): void {
+    const layer = this.document.getLayer(this.layerId);
+    const context = layer?.canvas.getContext("2d");
+    if (!layer || !context) return;
+
+    context.putImageData(image, this.rect.x, this.rect.y);
+    markLayerDirty(layer);
   }
 }

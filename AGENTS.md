@@ -52,3 +52,22 @@ src-tauri/        Rust side, keep minimal
 
 ## Out of scope unless asked
 Vector tools, text, animation, cloud, accounts, mobile.
+
+## Brush system rules
+- Brushes are data: BrushPreset objects in src/lib/engine/brushes/presets.ts.
+  Never hardcode behavior for a specific brush name in the engine.
+- Tips are procedural (generated on OffscreenCanvas), cached, and rebuilt only
+  when their inputs change. Tint cached tips per color, not per stamp.
+- Per-stamp work must not allocate. Use a seeded PRNG (mulberry32) for jitter
+  so strokes are deterministic and undo/redo-safe.
+- Tablet performance matters: target 60fps with size 200px at 10% spacing.
+
+## Layer rules
+- Layer model lives in src/lib/engine/layer.ts and document.ts. UI never touches
+  layer canvases directly; it calls Document methods.
+- Layers have stable string ids (never use array index as identity).
+- Every layer operation (add, delete, duplicate, reorder, rename, property
+  change, merge, clear) must push a HistoryEntry { undo(), redo() }.
+- Max 20 layers. Reject extra with a visible message.
+- Layer thumbnails are cached and regenerated only when that layer is dirty.
+- Never draw on a locked or hidden layer; show a brief toast instead.

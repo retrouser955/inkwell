@@ -1,52 +1,494 @@
-export interface Layer {
-  readonly id: number;
-  name: string;
-  readonly canvas: OffscreenCanvas;
-  visible: boolean;
-}
+import type { History, HistoryEntry } from "./history";
+import {
+  blendToCompositeOperation,
+  createLayer,
+  markLayerDirty,
+} from "./layer";
+import type { Layer } from "./layer";
+
+export type { BlendMode, Layer } from "./layer";
+
+export type LayerProperties = Partial<
+  Pick<
+    Layer,
+    | "name"
+    | "visible"
+    | "locked"
+    | "alphaLock"
+    | "opacity"
+    | "blend"
+    | "clipped"
+  >
+>;
+
+const MAX_LAYERS = 20;
+const CANVAS_BYTES_PER_PIXEL = 4;
 
 export class Document {
   readonly width: number;
   readonly height: number;
+  /** Bottom-to-top. */
   readonly layers: Layer[] = [];
+  activeLayerId: string;
   readonly strokeCanvas: OffscreenCanvas;
   readonly grainedStrokeCanvas: OffscreenCanvas;
-  activeLayer: Layer;
   strokeActive = false;
   strokeGrained = false;
   strokeOpacity = 1;
   strokeErases = false;
 
+  private history: History | null = null;
+  private readonly changeListeners = new Set<() => void>();
+  private nextLayerId = 0;
+  private nextLayerNumber = 1;
+
   constructor(width = 2048, height = 2048) {
     this.width = width;
     this.height = height;
 
-    const background = createLayer(0, "Background", width, height, "#ffffff");
-    const layer1 = createLayer(1, "Layer 1", width, height, null);
+    const background = createLayer(this.newLayerId(), width, height, {
+      name: "Background",
+      fill: "#ffffff",
+    });
+    const layer1 = this.createTransparentLayer();
 
     this.layers.push(background, layer1);
-    this.activeLayer = layer1;
+    this.activeLayerId = layer1.id;
     this.strokeCanvas = new OffscreenCanvas(width, height);
     this.grainedStrokeCanvas = new OffscreenCanvas(width, height);
   }
-}
 
-function createLayer(
-  id: number,
-  name: string,
-  width: number,
-  height: number,
-  fill: string | null,
-): Layer {
-  const canvas = new OffscreenCanvas(width, height);
-
-  if (fill !== null) {
-    const context = canvas.getContext("2d");
-    if (context) {
-      context.fillStyle = fill;
-      context.fillRect(0, 0, width, height);
+  get activeLayer(): Layer {
+    const layers = this.layers;
+    for (let i = 0; i < layers.length; i++) {
+      if (layers[i].id === this.activeLayerId) return layers[i];
     }
+    return layers[layers.length - 1];
   }
 
-  return { id, name, canvas, visible: true };
+  attachHistory(history: History): void {
+    this.history = history;
+  }
+
+  /** Subscribes to layer and pixel changes. Returns an unsubscribe function. */
+  onChange(listener: () => void): () => void {
+    this.changeListeners.add(listener);
+    return () => {
+      this.changeListeners.delete(listener);
+    };
+  }
+
+  emitChange(): void {
+    for (const listener of this.changeListeners) listener();
+  }
+
+  getLayer(id: string): Layer | undefined {
+    const layers = this.layers;
+    for (let i = 0; i < layers.length; i++) {
+      if (layers[i].id === id) return layers[i];
+    }
+    return undefined;
+  }
+
+  setActive(id: string): boolean {
+    if (!this.getLayer(id)) return false;
+    if (id === this.activeLayerId) return true;
+
+    this.activeLayerId = id;
+    this.emitChange();
+    return true;
+  }
+
+  /** Inserts a transparent layer above `afterId`, defaulting to the active layer. */
+  addLayer(afterId?: string): Layer | null {
+    if (this.layers.length >= MAX_LAYERS) return null;
+
+    const anchorIndex = this.indexOf(afterId ?? this.activeLayerId);
+    if (anchorIndex < 0) return null;
+
+    const index = anchorIndex + 1;
+    const layer = this.createTransparentLayer();
+    const previousActiveId = this.activeLayerId;
+
+    this.layers.splice(index, 0, layer);
+    this.activeLayerId = layer.id;
+
+    this.pushHistory(
+      new DocumentEditEntry(
+        "Add Layer",
+        0,
+        () => {
+          this.removeLayerObject(layer.id);
+          this.activeLayerId = this.fallbackActiveId(previousActiveId);
+        },
+        () => {
+          this.layers.splice(Math.min(index, this.layers.length), 0, layer);
+          this.activeLayerId = layer.id;
+        },
+      ),
+    );
+
+    this.emitChange();
+    return layer;
+  }
+
+  removeLayer(id: string): boolean {
+    if (this.layers.length <= 1) return false;
+
+    const index = this.indexOf(id);
+    if (index < 0) return false;
+
+    const layer = this.layers[index];
+    const previousActiveId = this.activeLayerId;
+
+    this.layers.splice(index, 1);
+    if (this.activeLayerId === id) {
+      this.activeLayerId =
+        this.layers[Math.min(index, this.layers.length - 1)].id;
+    }
+    const nextActiveId = this.activeLayerId;
+
+    this.pushHistory(
+      new DocumentEditEntry(
+        "Delete Layer",
+        this.layerBytes(),
+        () => {
+          this.layers.splice(Math.min(index, this.layers.length), 0, layer);
+          this.activeLayerId = this.fallbackActiveId(previousActiveId);
+        },
+        () => {
+          this.removeLayerObject(id);
+          this.activeLayerId = this.fallbackActiveId(nextActiveId);
+        },
+      ),
+    );
+
+    this.emitChange();
+    return true;
+  }
+
+  duplicateLayer(id: string): Layer | null {
+    if (this.layers.length >= MAX_LAYERS) return null;
+
+    const index = this.indexOf(id);
+    if (index < 0) return null;
+
+    const source = this.layers[index];
+    const copy = createLayer(this.newLayerId(), this.width, this.height, {
+      name: `${source.name} copy`,
+      visible: source.visible,
+      locked: source.locked,
+      alphaLock: source.alphaLock,
+      opacity: source.opacity,
+      blend: source.blend,
+      clipped: source.clipped,
+    });
+
+    const context = copy.canvas.getContext("2d");
+    if (!context) return null;
+    context.drawImage(source.canvas, 0, 0);
+
+    const insertIndex = index + 1;
+    const previousActiveId = this.activeLayerId;
+
+    this.layers.splice(insertIndex, 0, copy);
+    this.activeLayerId = copy.id;
+
+    this.pushHistory(
+      new DocumentEditEntry(
+        "Duplicate Layer",
+        this.layerBytes(),
+        () => {
+          this.removeLayerObject(copy.id);
+          this.activeLayerId = this.fallbackActiveId(previousActiveId);
+        },
+        () => {
+          this.layers.splice(
+            Math.min(insertIndex, this.layers.length),
+            0,
+            copy,
+          );
+          this.activeLayerId = copy.id;
+        },
+      ),
+    );
+
+    this.emitChange();
+    return copy;
+  }
+
+  /** Moves a layer to a bottom-to-top index, clamped into range. */
+  moveLayer(id: string, newIndex: number): boolean {
+    const from = this.indexOf(id);
+    if (from < 0) return false;
+
+    const to = clampIndex(newIndex, this.layers.length);
+    if (to === from) return true;
+
+    this.moveLayerTo(id, to);
+    this.pushHistory(
+      new DocumentEditEntry(
+        "Reorder Layer",
+        0,
+        () => this.moveLayerTo(id, from),
+        () => this.moveLayerTo(id, to),
+      ),
+    );
+
+    this.emitChange();
+    return true;
+  }
+
+  updateLayer(id: string, partial: LayerProperties): boolean {
+    const layer = this.getLayer(id);
+    if (!layer) return false;
+
+    const before = readLayerProperties(layer);
+    applyLayerProperties(layer, partial);
+    const after = readLayerProperties(layer);
+    if (sameLayerProperties(before, after)) return true;
+
+    this.pushHistory(
+      new DocumentEditEntry(
+        "Layer Properties",
+        0,
+        () => applyLayerProperties(layer, before),
+        () => applyLayerProperties(layer, after),
+      ),
+    );
+
+    this.emitChange();
+    return true;
+  }
+
+  clearLayer(id: string): boolean {
+    const layer = this.getLayer(id);
+    if (!layer || layer.locked) return false;
+
+    const context = layer.canvas.getContext("2d");
+    if (!context) return false;
+
+    const before = context.getImageData(0, 0, this.width, this.height);
+
+    context.clearRect(0, 0, this.width, this.height);
+    markLayerDirty(layer);
+
+    this.pushHistory(
+      new DocumentEditEntry(
+        "Clear Layer",
+        before.data.byteLength,
+        () => {
+          context.putImageData(before, 0, 0);
+          markLayerDirty(layer);
+        },
+        () => {
+          context.clearRect(0, 0, this.width, this.height);
+          markLayerDirty(layer);
+        },
+      ),
+    );
+
+    this.emitChange();
+    return true;
+  }
+
+  /** Merges a layer into the one below it, keeping the merged result undoable. */
+  mergeDown(id: string): boolean {
+    if (this.layers.length <= 1) return false;
+
+    const index = this.indexOf(id);
+    if (index <= 0) return false;
+
+    const upper = this.layers[index];
+    const lower = this.layers[index - 1];
+    if (upper.locked || lower.locked) return false;
+
+    const lowerContext = lower.canvas.getContext("2d");
+    if (!lowerContext) return false;
+
+    const before = new OffscreenCanvas(this.width, this.height);
+    const beforeContext = before.getContext("2d");
+    if (!beforeContext) return false;
+    beforeContext.drawImage(lower.canvas, 0, 0);
+
+    const previousActiveId = this.activeLayerId;
+
+    const mergePixels = () => {
+      lowerContext.save();
+      lowerContext.setTransform(1, 0, 0, 1, 0, 0);
+      lowerContext.globalAlpha = clamp01(upper.opacity);
+      lowerContext.globalCompositeOperation = blendToCompositeOperation(
+        upper.blend,
+      );
+      lowerContext.drawImage(upper.canvas, 0, 0);
+      lowerContext.restore();
+      markLayerDirty(lower);
+    };
+
+    const restorePixels = () => {
+      lowerContext.save();
+      lowerContext.setTransform(1, 0, 0, 1, 0, 0);
+      lowerContext.globalAlpha = 1;
+      lowerContext.globalCompositeOperation = "source-over";
+      lowerContext.clearRect(0, 0, this.width, this.height);
+      lowerContext.drawImage(before, 0, 0);
+      lowerContext.restore();
+      markLayerDirty(lower);
+    };
+
+    mergePixels();
+    this.layers.splice(index, 1);
+    this.activeLayerId = lower.id;
+
+    this.pushHistory(
+      new DocumentEditEntry(
+        "Merge Down",
+        this.layerBytes(),
+        () => {
+          restorePixels();
+          this.layers.splice(Math.min(index, this.layers.length), 0, upper);
+          this.activeLayerId = this.fallbackActiveId(previousActiveId);
+        },
+        () => {
+          mergePixels();
+          this.removeLayerObject(upper.id);
+          this.activeLayerId = lower.id;
+        },
+      ),
+    );
+
+    this.emitChange();
+    return true;
+  }
+
+  private newLayerId(): string {
+    return `layer-${this.nextLayerId++}`;
+  }
+
+  private nextLayerName(): string {
+    return `Layer ${this.nextLayerNumber++}`;
+  }
+
+  private createTransparentLayer(): Layer {
+    return createLayer(this.newLayerId(), this.width, this.height, {
+      name: this.nextLayerName(),
+    });
+  }
+
+  private indexOf(id: string): number {
+    const layers = this.layers;
+    for (let i = 0; i < layers.length; i++) {
+      if (layers[i].id === id) return i;
+    }
+    return -1;
+  }
+
+  private moveLayerTo(id: string, index: number): void {
+    const from = this.indexOf(id);
+    if (from < 0) return;
+
+    const [layer] = this.layers.splice(from, 1);
+    const length = this.layers.length;
+    const target =
+      index < 0 ? 0 : index > length ? length : Math.trunc(index);
+    this.layers.splice(target, 0, layer);
+  }
+
+  private removeLayerObject(id: string): void {
+    const index = this.indexOf(id);
+    if (index >= 0) this.layers.splice(index, 1);
+  }
+
+  private fallbackActiveId(preferredId: string): string {
+    if (this.getLayer(preferredId)) return preferredId;
+    return this.layers[this.layers.length - 1].id;
+  }
+
+  private layerBytes(): number {
+    return this.width * this.height * CANVAS_BYTES_PER_PIXEL;
+  }
+
+  private pushHistory(entry: HistoryEntry): void {
+    this.history?.push(entry);
+  }
+}
+
+class DocumentEditEntry implements HistoryEntry {
+  readonly label: string;
+  readonly bytes: number;
+  private readonly undoAction: () => void;
+  private readonly redoAction: () => void;
+
+  constructor(
+    label: string,
+    bytes: number,
+    undoAction: () => void,
+    redoAction: () => void,
+  ) {
+    this.label = label;
+    this.bytes = bytes;
+    this.undoAction = undoAction;
+    this.redoAction = redoAction;
+  }
+
+  undo(): void {
+    this.undoAction();
+  }
+
+  redo(): void {
+    this.redoAction();
+  }
+}
+
+function readLayerProperties(layer: Layer): LayerProperties {
+  return {
+    name: layer.name,
+    visible: layer.visible,
+    locked: layer.locked,
+    alphaLock: layer.alphaLock,
+    opacity: layer.opacity,
+    blend: layer.blend,
+    clipped: layer.clipped,
+  };
+}
+
+function applyLayerProperties(
+  layer: Layer,
+  properties: LayerProperties,
+): void {
+  if (properties.name !== undefined) layer.name = properties.name;
+  if (properties.visible !== undefined) layer.visible = properties.visible;
+  if (properties.locked !== undefined) layer.locked = properties.locked;
+  if (properties.alphaLock !== undefined) {
+    layer.alphaLock = properties.alphaLock;
+  }
+  if (properties.opacity !== undefined) {
+    layer.opacity = clamp01(properties.opacity);
+  }
+  if (properties.blend !== undefined) layer.blend = properties.blend;
+  if (properties.clipped !== undefined) layer.clipped = properties.clipped;
+}
+
+function sameLayerProperties(
+  a: LayerProperties,
+  b: LayerProperties,
+): boolean {
+  return (
+    a.name === b.name &&
+    a.visible === b.visible &&
+    a.locked === b.locked &&
+    a.alphaLock === b.alphaLock &&
+    a.opacity === b.opacity &&
+    a.blend === b.blend &&
+    a.clipped === b.clipped
+  );
+}
+
+function clamp01(value: number): number {
+  return value < 0 ? 0 : value > 1 ? 1 : value;
+}
+
+function clampIndex(index: number, length: number): number {
+  const last = Math.max(0, length - 1);
+  return index < 0 ? 0 : index > last ? last : Math.trunc(index);
 }

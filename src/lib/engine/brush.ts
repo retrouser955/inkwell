@@ -8,7 +8,9 @@ import type {
   TipKind,
 } from "./brushes/types";
 import type { Document } from "./document";
+import { StrokeEntry } from "./history";
 import type { History, Rect } from "./history";
+import { markLayerDirty } from "./layer";
 
 export type BrushMode = "brush" | "eraser";
 
@@ -296,6 +298,7 @@ export class BrushEngine {
           : "source-over";
       layerContext.drawImage(strokeCanvas, 0, 0);
       layerContext.restore();
+      markLayerDirty(layer);
 
       if (rect && before) {
         const after = layerContext.getImageData(
@@ -304,12 +307,9 @@ export class BrushEngine {
           rect.width,
           rect.height,
         );
-        this.history.push({
-          layerId: layer.id,
-          rect,
-          before,
-          after,
-        });
+        this.history.push(
+          new StrokeEntry(this.document, layer.id, rect, before, after),
+        );
       }
     }
 
@@ -739,6 +739,7 @@ export class BrushEngine {
     }
 
     layerContext.restore();
+    markLayerDirty(this.document.activeLayer);
   }
 
   private sampleCarried(
@@ -819,12 +820,10 @@ export class BrushEngine {
         rect.width,
         rect.height,
       );
-      this.history.push({
-        layerId: layer.id,
-        rect,
-        before,
-        after,
-      });
+      markLayerDirty(layer);
+      this.history.push(
+        new StrokeEntry(this.document, layer.id, rect, before, after),
+      );
     }
 
     this.strokeContext.clearRect(

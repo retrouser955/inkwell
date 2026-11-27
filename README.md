@@ -17,7 +17,13 @@ Android tablets.
   cached live stroke previews and per-category selection memory.
 - Smudge and Blur tools that modify the active layer directly, with exact
   dirty-rect undo snapshots.
-- Undo/redo with dirty-rectangle snapshots, capped at 50 entries or 200 MB.
+- A layer model with stable string ids, visibility, lock, alpha lock, opacity,
+  0–10 blend modes, clipping, and per-layer dirty versions.
+- Undoable layer operations: add, delete, duplicate, reorder, property change,
+  clear, and merge down, capped at 20 layers.
+- Generalized undo/redo: every history entry exposes a label, byte cost, and
+  undo/redo actions, capped at 50 entries or 200 MB.
+- A document change event that the renderer subscribes to for redraws.
 - Minimal UI: translucent top bar (brush/eraser, undo, redo, color), vertical
   size and opacity sliders, HSV color picker, and a brush-size cursor.
 - Pen and mouse drawing; touch gestures for pan, pinch zoom, rotate,
@@ -98,6 +104,28 @@ lockfile integrity command.
   needed. Undo/redo is ignored while a stroke is in progress.
 - History keeps a single undo/redo stack capped at 50 entries or 200 MB of
   snapshot data, dropping the oldest entry first. New strokes discard redo.
+- `HistoryEntry` is `{ label, bytes, undo(), redo() }`. `StrokeEntry` keeps the
+  old dirty-rectangle pixel snapshot; layer operations use a small entry that
+  captures exact closures, so undo restores the same `Layer` objects and pixel
+  copies. `Document` pushes those entries itself whenever a history is attached.
+- Layer ids are `layer-N` strings from a monotonic counter, so they are never
+  reused. Layer names use their own `Layer N` counter; duplicates are named
+  `<name> copy`.
+- `addLayer(afterId)` inserts above that layer, or above the active layer when
+  omitted, and returns the new layer. Hitting the 20-layer cap returns `null`
+  without a message yet; the layer UI will toast it when it lands.
+- `removeLayer` refuses to drop the last layer, `clearLayer` and `mergeDown`
+  refuse locked layers, and `mergeDown` requires a layer below. These return
+  `false`; the UI will report them later.
+- `updateLayer` stores the full editing-property snapshot before and after the
+  change, which is equivalent to storing only the changed fields and keeps
+  undo/redo a plain assignment.
+- `mergeDown` flattens the upper layer onto the lower using the upper layer's
+  opacity and blend mode; clip masks are not applied yet. The renderer still
+  draws layers without opacity/blend until the layer UI work.
+- `Document.onChange(cb)` returns an unsubscribe function. The page subscribes
+  the renderer and routes brush progress through `emitChange`; history undo and
+  redo also emit one change after the entry runs.
 - Two-finger tap undoes and three-finger tap redoes. Two-finger navigation waits
   for 10 px of movement before it starts, so a tap does not move the view.
   Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z also undo/redo.

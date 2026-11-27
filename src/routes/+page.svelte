@@ -55,9 +55,11 @@
     const inkDocument = new Document(2048, 2048);
     const viewport = new Viewport();
     const renderer = new Canvas2DRenderer(canvas, inkDocument, viewport);
+    const unsubscribeChange = inkDocument.onChange(() => {
+      renderer.markDirty();
+    });
 
     const historyManager = new History(inkDocument, () => {
-      renderer.markDirty();
       canUndo = historyManager.canUndo;
       canRedo = historyManager.canRedo;
     });
@@ -66,7 +68,7 @@
       inkDocument,
       untrack(() => getBrushPreset(tools.activeBrushId)),
       historyManager,
-      () => renderer.markDirty(),
+      () => inkDocument.emitChange(),
     );
 
     const input = new ViewportInput(
@@ -120,6 +122,7 @@
     return () => {
       resizeObserver.disconnect();
       window.removeEventListener("resize", applySize);
+      unsubscribeChange();
       input.destroy();
       renderer.destroy();
       brushEngine = null;
