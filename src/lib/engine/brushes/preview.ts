@@ -37,13 +37,23 @@ export function getBrushPreview(preset: BrushPreset): OffscreenCanvas {
 
   const isEraser =
     preset.category === "eraser" || preset.blend === "erase";
+  const isDirect =
+    preset.blend === "smudge" || preset.blend === "blur";
   engine.mode = isEraser ? "eraser" : "brush";
   engine.size = previewSize(preset) * PREVIEW_SCALE;
   engine.opacity = preset.opacity.default;
   engine.color = INK_COLOR;
 
   const layerContext = inkDocument.activeLayer.canvas.getContext("2d");
-  if (isEraser && layerContext) {
+  if (isDirect && layerContext) {
+    const stripeWidth = 16 * PREVIEW_SCALE;
+    layerContext.fillStyle = PAPER_COLOR;
+    layerContext.fillRect(0, 0, width, height);
+    layerContext.fillStyle = INK_COLOR;
+    for (let x = -stripeWidth; x < width; x += stripeWidth * 2) {
+      layerContext.fillRect(x, 0, stripeWidth, height);
+    }
+  } else if (isEraser && layerContext) {
     layerContext.fillStyle = ERASER_BAND_COLOR;
     layerContext.fillRect(
       0,

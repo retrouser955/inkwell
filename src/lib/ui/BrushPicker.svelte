@@ -20,6 +20,7 @@
     { category: "pen", label: "Pens" },
     { category: "pencil", label: "Pencils" },
     { category: "paint", label: "Paint" },
+    { category: "tools", label: "Tools" },
     { category: "eraser", label: "Eraser" },
   ];
 

@@ -25,6 +25,7 @@ export class ToolState {
     pen: firstPresetId("pen"),
     pencil: firstPresetId("pencil"),
     paint: firstPresetId("paint"),
+    tools: firstPresetId("tools"),
     eraser: firstPresetId("eraser"),
   });
 

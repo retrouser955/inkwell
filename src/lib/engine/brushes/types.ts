@@ -1,4 +1,4 @@
-export type BrushCategory = "pen" | "pencil" | "paint" | "eraser";
+export type BrushCategory = "pen" | "pencil" | "paint" | "tools" | "eraser";
 
 export type TipKind = "round" | "flat" | "bristle" | "chalk" | "splatter";
 
@@ -10,7 +10,7 @@ export type GrainMovement = "fixed" | "moving";
 
 export type GrainVariant = "fine" | "paper" | "rough";
 
-export type BrushBlend = "normal" | "erase" | "multiply";
+export type BrushBlend = "normal" | "erase" | "multiply" | "smudge" | "blur";
 
 export interface BrushTip {
   kind: TipKind;
@@ -72,6 +72,8 @@ export interface BrushPreset {
   flow: number;
   dynamics: BrushDynamics;
   grain: BrushGrain | null;
+  /** 0..1. Used by smudge and blur. */
+  strength: number;
   /** 0..1. */
   smoothing: number;
   blend: BrushBlend;

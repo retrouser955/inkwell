@@ -29,6 +29,7 @@ export const BRUSH_PRESETS: BrushPreset[] = [
     },
     grain: null,
     smoothing: 0.2,
+    strength: 0,
     blend: "normal",
   },
   {
@@ -58,6 +59,7 @@ export const BRUSH_PRESETS: BrushPreset[] = [
     },
     grain: null,
     smoothing: 0.2,
+    strength: 0,
     blend: "normal",
   },
   {
@@ -87,6 +89,7 @@ export const BRUSH_PRESETS: BrushPreset[] = [
     },
     grain: null,
     smoothing: 0.15,
+    strength: 0,
     blend: "normal",
   },
   {
@@ -116,6 +119,7 @@ export const BRUSH_PRESETS: BrushPreset[] = [
     },
     grain: null,
     smoothing: 0.25,
+    strength: 0,
     blend: "multiply",
   },
 
@@ -153,6 +157,7 @@ export const BRUSH_PRESETS: BrushPreset[] = [
       movement: "fixed",
     },
     smoothing: 0.25,
+    strength: 0,
     blend: "normal",
   },
   {
@@ -188,6 +193,7 @@ export const BRUSH_PRESETS: BrushPreset[] = [
       movement: "fixed",
     },
     smoothing: 0.3,
+    strength: 0,
     blend: "normal",
   },
   {
@@ -223,6 +229,7 @@ export const BRUSH_PRESETS: BrushPreset[] = [
       movement: "moving",
     },
     smoothing: 0.25,
+    strength: 0,
     blend: "normal",
   },
   {
@@ -258,6 +265,7 @@ export const BRUSH_PRESETS: BrushPreset[] = [
       movement: "fixed",
     },
     smoothing: 0.35,
+    strength: 0,
     blend: "normal",
   },
 
@@ -289,6 +297,7 @@ export const BRUSH_PRESETS: BrushPreset[] = [
     },
     grain: null,
     smoothing: 0.5,
+    strength: 0,
     blend: "normal",
   },
   {
@@ -318,6 +327,7 @@ export const BRUSH_PRESETS: BrushPreset[] = [
     },
     grain: null,
     smoothing: 0.4,
+    strength: 0,
     blend: "normal",
   },
   {
@@ -347,6 +357,7 @@ export const BRUSH_PRESETS: BrushPreset[] = [
     },
     grain: null,
     smoothing: 0.3,
+    strength: 0,
     blend: "normal",
   },
   {
@@ -376,6 +387,7 @@ export const BRUSH_PRESETS: BrushPreset[] = [
     },
     grain: null,
     smoothing: 0.3,
+    strength: 0,
     blend: "normal",
   },
   {
@@ -405,6 +417,7 @@ export const BRUSH_PRESETS: BrushPreset[] = [
     },
     grain: null,
     smoothing: 0.6,
+    strength: 0,
     blend: "normal",
   },
   {
@@ -434,6 +447,7 @@ export const BRUSH_PRESETS: BrushPreset[] = [
     },
     grain: null,
     smoothing: 0.2,
+    strength: 0,
     blend: "normal",
   },
 
@@ -465,6 +479,7 @@ export const BRUSH_PRESETS: BrushPreset[] = [
     },
     grain: null,
     smoothing: 0.2,
+    strength: 0,
     blend: "erase",
   },
   {
@@ -494,7 +509,100 @@ export const BRUSH_PRESETS: BrushPreset[] = [
     },
     grain: null,
     smoothing: 0.3,
+    strength: 0,
     blend: "erase",
+  },
+
+  // Tools
+  {
+    id: "smudge",
+    name: "Smudge",
+    category: "tools",
+    tip: {
+      kind: "round",
+      hardness: 0.6,
+      roundness: 1,
+      angle: 0,
+      seed: 27,
+    },
+    spacing: 0.08,
+    size: { min: 8, max: 200, default: 40 },
+    opacity: { default: 1 },
+    flow: 0.9,
+    dynamics: {
+      pressureToSize: { curve: "linear", min: 0.7 },
+      pressureToOpacity: { curve: "linear", min: 1 },
+      tiltToSize: 0,
+      sizeJitter: 0,
+      opacityJitter: 0,
+      angleJitter: 0,
+      scatter: 0,
+      rotateMode: "fixed",
+    },
+    grain: null,
+    strength: 0.6,
+    smoothing: 0.4,
+    blend: "smudge",
+  },
+  {
+    id: "soft-smudge",
+    name: "Soft Smudge",
+    category: "tools",
+    tip: {
+      kind: "round",
+      hardness: 0.3,
+      roundness: 1,
+      angle: 0,
+      seed: 28,
+    },
+    spacing: 0.1,
+    size: { min: 10, max: 200, default: 60 },
+    opacity: { default: 0.9 },
+    flow: 0.7,
+    dynamics: {
+      pressureToSize: { curve: "linear", min: 0.8 },
+      pressureToOpacity: { curve: "linear", min: 0.9 },
+      tiltToSize: 0.2,
+      sizeJitter: 0,
+      opacityJitter: 0,
+      angleJitter: 0,
+      scatter: 0,
+      rotateMode: "fixed",
+    },
+    grain: null,
+    strength: 0.35,
+    smoothing: 0.5,
+    blend: "smudge",
+  },
+  {
+    id: "blur",
+    name: "Blur",
+    category: "tools",
+    tip: {
+      kind: "round",
+      hardness: 0.4,
+      roundness: 1,
+      angle: 0,
+      seed: 29,
+    },
+    spacing: 0.12,
+    size: { min: 10, max: 200, default: 50 },
+    opacity: { default: 1 },
+    flow: 1,
+    dynamics: {
+      pressureToSize: { curve: "linear", min: 0.8 },
+      pressureToOpacity: { curve: "linear", min: 1 },
+      tiltToSize: 0,
+      sizeJitter: 0,
+      opacityJitter: 0,
+      angleJitter: 0,
+      scatter: 0,
+      rotateMode: "fixed",
+    },
+    grain: null,
+    strength: 0.6,
+    smoothing: 0.4,
+    blend: "blur",
   },
 ];
 

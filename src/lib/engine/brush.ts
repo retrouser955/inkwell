@@ -15,6 +15,10 @@ export type BrushMode = "brush" | "eraser";
 const MIN_STAMP_SIZE = 0.5;
 const MIN_SPACING = 0.5;
 const FOLLOW_ANGLE_SMOOTHING = 0.2;
+const DIRECT_TEMP_PADDING = 4;
+const BLUR_STRENGTH_RATIO = 0.15;
+
+const blurFilterCache: string[] = [];
 
 export class BrushEngine {
   preset: BrushPreset;
@@ -45,6 +49,17 @@ export class BrushEngine {
   private grainIntensity = 0;
   private grainPattern: CanvasPattern | null = null;
   private grainPatternVariant: GrainVariant | null = null;
+
+  private directTool: "smudge" | "blur" | null = null;
+  private carriedCanvas: OffscreenCanvas | null = null;
+  private carriedContext: OffscreenCanvasRenderingContext2D | null = null;
+  private carriedSize = 0;
+  private carriedReady = false;
+  private toolTempCanvas: OffscreenCanvas | null = null;
+  private toolTempContext: OffscreenCanvasRenderingContext2D | null = null;
+  private toolTempSize = 0;
+  private layerBackupCanvas: OffscreenCanvas | null = null;
+  private layerBackupContext: OffscreenCanvasRenderingContext2D | null = null;
 
   private active = false;
   private smoothedDocX = 0;
@@ -112,10 +127,17 @@ export class BrushEngine {
     if (this.active) this.end();
 
     this.active = true;
+    this.directTool =
+      this.preset.blend === "smudge"
+        ? "smudge"
+        : this.preset.blend === "blur"
+          ? "blur"
+          : null;
     this.document.strokeActive = true;
     this.document.strokeOpacity = clamp01(this.opacity);
     this.document.strokeErases =
-      this.mode === "eraser" || this.preset.blend === "erase";
+      this.directTool === null &&
+      (this.mode === "eraser" || this.preset.blend === "erase");
     this.strokeContext.clearRect(
       0,
       0,
@@ -152,11 +174,15 @@ export class BrushEngine {
     this.hasStrokeAngle = false;
     this.dirtyValid = false;
     this.batchDirtyValid = false;
-    this.prepareGrain();
+    if (this.directTool) {
+      this.prepareDirectStroke();
+    } else {
+      this.prepareGrain();
+    }
 
     this.stamp(docX, docY, this.previousPressure, tiltX, tiltY);
     this.distanceToNextStamp = this.spacingDoc;
-    this.applyGrain();
+    if (!this.directTool) this.applyGrain();
     this.onChange();
   }
 
@@ -202,7 +228,7 @@ export class BrushEngine {
     this.previousTiltX = tiltX;
     this.previousTiltY = tiltY;
     this.document.strokeOpacity = clamp01(this.opacity);
-    this.applyGrain();
+    if (!this.directTool) this.applyGrain();
 
     this.onChange();
   }
@@ -231,8 +257,12 @@ export class BrushEngine {
       }
     }
 
-    this.applyGrain();
-    this.composite();
+    if (this.directTool) {
+      this.finishDirectStroke();
+    } else {
+      this.applyGrain();
+      this.composite();
+    }
 
     this.active = false;
     this.hasRawPoint = false;
@@ -359,8 +389,6 @@ export class BrushEngine {
     const mask = this.tipMask;
     if (!mask) return;
 
-    const tint = this.tintedTip(mask);
-
     const dynamics = this.preset.dynamics;
     const effectiveSize = this.effectiveSize(pressure, tiltX, tiltY);
     const rotation = this.stampAngle();
@@ -377,8 +405,35 @@ export class BrushEngine {
     }
 
     this.expandDirtyBounds(stampDocX, stampDocY, effectiveSize);
-    this.expandBatchDirty(stampDocX, stampDocY, effectiveSize);
+    if (!this.directTool) {
+      this.expandBatchDirty(stampDocX, stampDocY, effectiveSize);
+    }
 
+    if (this.directTool === "smudge") {
+      this.smudgeStamp(
+        mask,
+        stampDocX,
+        stampDocY,
+        pressure,
+        effectiveSize,
+        rotation,
+        roundness,
+      );
+      return;
+    }
+    if (this.directTool === "blur") {
+      this.blurStamp(
+        mask,
+        stampDocX,
+        stampDocY,
+        effectiveSize,
+        rotation,
+        roundness,
+      );
+      return;
+    }
+
+    const tint = this.tintedTip(mask);
     const scale = effectiveSize / mask.size;
     const drawHeight = tint.height * scale;
     const drawWidth = drawHeight * roundness;
@@ -407,6 +462,391 @@ export class BrushEngine {
       context.restore();
     }
     context.globalAlpha = 1;
+  }
+
+  private prepareDirectStroke(): void {
+    this.document.strokeGrained = false;
+    this.grainActive = false;
+    this.batchDirtyValid = false;
+    this.carriedReady = false;
+
+    if (!this.ensureLayerBackup()) {
+      this.directTool = null;
+      return;
+    }
+
+    const backupContext = this.layerBackupContext;
+    if (!backupContext) {
+      this.directTool = null;
+      return;
+    }
+
+    const width = this.document.width;
+    const height = this.document.height;
+    backupContext.globalCompositeOperation = "source-over";
+    backupContext.globalAlpha = 1;
+    backupContext.clearRect(0, 0, width, height);
+    backupContext.drawImage(this.document.activeLayer.canvas, 0, 0);
+
+    const tempSize = this.directTempSize();
+    if (!this.ensureToolTemp(tempSize)) {
+      this.directTool = null;
+      return;
+    }
+
+    if (this.directTool === "smudge") {
+      if (!this.ensureCarried(tempSize)) {
+        this.directTool = null;
+        return;
+      }
+      this.carriedContext?.clearRect(
+        0,
+        0,
+        this.carriedSize,
+        this.carriedSize,
+      );
+    }
+  }
+
+  private ensureLayerBackup(): boolean {
+    const width = this.document.width;
+    const height = this.document.height;
+
+    if (
+      this.layerBackupCanvas &&
+      this.layerBackupCanvas.width === width &&
+      this.layerBackupCanvas.height === height &&
+      this.layerBackupContext
+    ) {
+      return true;
+    }
+
+    this.layerBackupCanvas = new OffscreenCanvas(width, height);
+    this.layerBackupContext = this.layerBackupCanvas.getContext("2d");
+    return this.layerBackupContext !== null;
+  }
+
+  private directTempSize(): number {
+    const tilt = Math.max(0, this.preset.dynamics.tiltToSize);
+    const wanted =
+      Math.ceil(Math.max(1, this.size) * (1 + tilt)) +
+      DIRECT_TEMP_PADDING;
+    const limit = Math.max(this.document.width, this.document.height);
+    return Math.max(8, Math.min(wanted, limit));
+  }
+
+  private ensureToolTemp(size: number): boolean {
+    if (
+      this.toolTempCanvas &&
+      this.toolTempContext &&
+      this.toolTempSize >= size
+    ) {
+      return true;
+    }
+
+    this.toolTempCanvas = new OffscreenCanvas(size, size);
+    this.toolTempContext = this.toolTempCanvas.getContext("2d");
+    this.toolTempSize = size;
+    return this.toolTempContext !== null;
+  }
+
+  private ensureCarried(size: number): boolean {
+    if (
+      this.carriedCanvas &&
+      this.carriedContext &&
+      this.carriedSize >= size
+    ) {
+      return true;
+    }
+
+    this.carriedCanvas = new OffscreenCanvas(size, size);
+    this.carriedContext = this.carriedCanvas.getContext("2d");
+    this.carriedSize = size;
+    return this.carriedContext !== null;
+  }
+
+  private smudgeStamp(
+    mask: TipMask,
+    docX: number,
+    docY: number,
+    pressure: number,
+    effectiveSize: number,
+    rotation: number,
+    roundness: number,
+  ): void {
+    const layerContext = this.document.activeLayer.canvas.getContext("2d");
+    const carried = this.carriedCanvas;
+    const temp = this.toolTempCanvas;
+    const tempContext = this.toolTempContext;
+    if (!layerContext || !carried || !temp || !tempContext) return;
+
+    const drawHeight = effectiveSize;
+    const drawWidth = effectiveSize * roundness;
+    if (
+      drawWidth <= 0 ||
+      drawHeight <= 0 ||
+      drawWidth > this.toolTempSize ||
+      drawHeight > this.toolTempSize
+    ) {
+      return;
+    }
+
+    if (!this.carriedReady) {
+      this.sampleCarried(docX, docY, drawWidth, drawHeight, 1);
+      this.carriedReady = true;
+    }
+
+    tempContext.globalCompositeOperation = "source-over";
+    tempContext.globalAlpha = 1;
+    tempContext.filter = "none";
+    tempContext.clearRect(0, 0, drawWidth, drawHeight);
+    tempContext.drawImage(carried, 0, 0, drawWidth, drawHeight);
+    tempContext.globalCompositeOperation = "destination-in";
+    tempContext.drawImage(mask.canvas, 0, 0, drawWidth, drawHeight);
+    tempContext.globalCompositeOperation = "source-over";
+
+    const alpha = clamp01(
+      this.effectiveFlow(pressure) * clamp01(this.opacity),
+    );
+    if (alpha > 0) {
+      this.drawDirectStamp(
+        layerContext,
+        temp,
+        drawWidth,
+        drawHeight,
+        docX,
+        docY,
+        rotation,
+        alpha,
+      );
+    }
+
+    this.sampleCarried(
+      docX,
+      docY,
+      drawWidth,
+      drawHeight,
+      1 - clamp01(this.preset.strength),
+    );
+  }
+
+  private blurStamp(
+    mask: TipMask,
+    docX: number,
+    docY: number,
+    effectiveSize: number,
+    rotation: number,
+    roundness: number,
+  ): void {
+    const layerContext = this.document.activeLayer.canvas.getContext("2d");
+    const temp = this.toolTempCanvas;
+    const tempContext = this.toolTempContext;
+    if (!layerContext || !temp || !tempContext) return;
+
+    const drawHeight = effectiveSize;
+    const drawWidth = effectiveSize * roundness;
+    if (
+      drawWidth <= 0 ||
+      drawHeight <= 0 ||
+      drawWidth > this.toolTempSize ||
+      drawHeight > this.toolTempSize
+    ) {
+      return;
+    }
+
+    const alpha = clamp01(this.opacity);
+    if (alpha <= 0) return;
+
+    const radius =
+      clamp01(this.preset.strength) *
+      effectiveSize *
+      BLUR_STRENGTH_RATIO;
+    const sourceX = docX - drawWidth * 0.5;
+    const sourceY = docY - drawHeight * 0.5;
+
+    tempContext.globalCompositeOperation = "source-over";
+    tempContext.globalAlpha = 1;
+    tempContext.filter = "none";
+    tempContext.clearRect(0, 0, drawWidth, drawHeight);
+    tempContext.filter = radius >= 0.5 ? blurFilter(radius) : "none";
+    tempContext.drawImage(
+      this.document.activeLayer.canvas,
+      sourceX,
+      sourceY,
+      drawWidth,
+      drawHeight,
+      0,
+      0,
+      drawWidth,
+      drawHeight,
+    );
+    tempContext.filter = "none";
+    tempContext.globalCompositeOperation = "destination-in";
+    tempContext.drawImage(mask.canvas, 0, 0, drawWidth, drawHeight);
+    tempContext.globalCompositeOperation = "source-over";
+
+    this.drawDirectStamp(
+      layerContext,
+      temp,
+      drawWidth,
+      drawHeight,
+      docX,
+      docY,
+      rotation,
+      alpha,
+    );
+  }
+
+  private drawDirectStamp(
+    layerContext: OffscreenCanvasRenderingContext2D,
+    temp: OffscreenCanvas,
+    drawWidth: number,
+    drawHeight: number,
+    docX: number,
+    docY: number,
+    rotation: number,
+    alpha: number,
+  ): void {
+    layerContext.save();
+    layerContext.globalAlpha = clamp01(alpha);
+
+    if (rotation === 0) {
+      layerContext.drawImage(
+        temp,
+        0,
+        0,
+        drawWidth,
+        drawHeight,
+        docX - drawWidth * 0.5,
+        docY - drawHeight * 0.5,
+        drawWidth,
+        drawHeight,
+      );
+    } else {
+      layerContext.translate(docX, docY);
+      layerContext.rotate(rotation);
+      layerContext.drawImage(
+        temp,
+        0,
+        0,
+        drawWidth,
+        drawHeight,
+        -drawWidth * 0.5,
+        -drawHeight * 0.5,
+        drawWidth,
+        drawHeight,
+      );
+    }
+
+    layerContext.restore();
+  }
+
+  private sampleCarried(
+    docX: number,
+    docY: number,
+    drawWidth: number,
+    drawHeight: number,
+    alpha: number,
+  ): void {
+    const carriedContext = this.carriedContext;
+    if (
+      !carriedContext ||
+      !this.carriedCanvas ||
+      this.carriedSize <= 0 ||
+      drawWidth <= 0 ||
+      drawHeight <= 0
+    ) {
+      return;
+    }
+
+    const sourceX = docX - drawWidth * 0.5;
+    const sourceY = docY - drawHeight * 0.5;
+    const sourceLeft = Math.max(0, Math.floor(sourceX));
+    const sourceTop = Math.max(0, Math.floor(sourceY));
+    const sourceRight = Math.min(
+      this.document.width,
+      Math.ceil(sourceX + drawWidth),
+    );
+    const sourceBottom = Math.min(
+      this.document.height,
+      Math.ceil(sourceY + drawHeight),
+    );
+    const sourceWidth = sourceRight - sourceLeft;
+    const sourceHeight = sourceBottom - sourceTop;
+    if (sourceWidth <= 0 || sourceHeight <= 0) return;
+
+    const destLeft =
+      ((sourceLeft - sourceX) / drawWidth) * this.carriedSize;
+    const destTop =
+      ((sourceTop - sourceY) / drawHeight) * this.carriedSize;
+    const destWidth =
+      (sourceWidth / drawWidth) * this.carriedSize;
+    const destHeight =
+      (sourceHeight / drawHeight) * this.carriedSize;
+
+    carriedContext.globalCompositeOperation = "source-over";
+    carriedContext.globalAlpha = clamp01(alpha);
+    carriedContext.drawImage(
+      this.document.activeLayer.canvas,
+      sourceLeft,
+      sourceTop,
+      sourceWidth,
+      sourceHeight,
+      destLeft,
+      destTop,
+      destWidth,
+      destHeight,
+    );
+    carriedContext.globalAlpha = 1;
+  }
+
+  private finishDirectStroke(): void {
+    const layer = this.document.activeLayer;
+    const layerContext = layer.canvas.getContext("2d");
+    const rect = this.dirtyRect();
+    const backupContext = this.layerBackupContext;
+
+    if (layerContext && backupContext && rect) {
+      const before = backupContext.getImageData(
+        rect.x,
+        rect.y,
+        rect.width,
+        rect.height,
+      );
+      const after = layerContext.getImageData(
+        rect.x,
+        rect.y,
+        rect.width,
+        rect.height,
+      );
+      this.history.push({
+        layerId: layer.id,
+        rect,
+        before,
+        after,
+      });
+    }
+
+    this.strokeContext.clearRect(
+      0,
+      0,
+      this.document.width,
+      this.document.height,
+    );
+    this.grainedContext.clearRect(
+      0,
+      0,
+      this.document.width,
+      this.document.height,
+    );
+    this.document.strokeActive = false;
+    this.document.strokeGrained = false;
+    this.document.strokeOpacity = 1;
+    this.document.strokeErases = false;
+    this.grainActive = false;
+    this.batchDirtyValid = false;
+    this.carriedReady = false;
+    this.directTool = null;
   }
 
   private tintedTip(mask: TipMask): OffscreenCanvas {
@@ -745,6 +1185,16 @@ function curvePressure(curve: PressureCurve, pressure: number): number {
     case "linear":
       return pressure;
   }
+}
+
+function blurFilter(radius: number): string {
+  const pixels = Math.max(1, Math.round(radius));
+  const cached = blurFilterCache[pixels];
+  if (cached) return cached;
+
+  const filter = `blur(${pixels}px)`;
+  blurFilterCache[pixels] = filter;
+  return filter;
 }
 
 function clamp(value: number, min: number, max: number): number {

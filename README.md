@@ -13,8 +13,10 @@ Android tablets.
 - Stamp-based pressure brush driven by data-driven brush presets, with smoothed
   input, procedural round/flat/bristle/chalk/splatter tips, paper grain masking,
   eraser mode, and an in-progress stroke buffer.
-- Brush library picker grouped into Pens, Pencils, Paint, and Eraser, with
+- Brush library picker grouped into Pens, Pencils, Paint, Tools, and Eraser, with
   cached live stroke previews and per-category selection memory.
+- Smudge and Blur tools that modify the active layer directly, with exact
+  dirty-rect undo snapshots.
 - Undo/redo with dirty-rectangle snapshots, capped at 50 entries or 200 MB.
 - Minimal UI: translucent top bar (brush/eraser, undo, redo, color), vertical
   size and opacity sliders, HSV color picker, and a brush-size cursor.
@@ -107,8 +109,8 @@ lockfile integrity command.
   touch. The native pointer is hidden over the canvas so the ring replaces it.
 - Brush behavior is data: `BrushPreset` objects live in
   `src/lib/engine/brushes/presets.ts`, and the engine reads only the active
-  preset plus the user's size, opacity, and color. The library has 16 presets
-  across Pens, Pencils, Paint, and Eraser; Dip Pen is the initial brush.
+  preset plus the user's size, opacity, and color. The library has 19 presets
+  across Pens, Pencils, Paint, Tools, and Eraser; Dip Pen is the initial brush.
 - Jitter reduces values: `sizeJitter` and `opacityJitter` multiply by
   `1 - jitter * rand()`, and `angleJitter` deviates by up to
   `jitter * 180` degrees. `scatter` offsets each stamp by up to
@@ -167,3 +169,21 @@ lockfile integrity command.
   the color popover.
 - `activeBrushId` in tool state always points at the preset currently used by
   the engine, so the UI sliders and cursor follow the selected brush or eraser.
+- Smudge and Blur are `BrushBlend` values and use the preset's `strength`
+  (0..1). Other presets carry `strength: 0`, which is ignored.
+- Smudge copies the layer under the tip into a tip-sized carried-paint canvas
+  at stroke start. Every stamp draws that carried paint through the tip mask,
+  then blends the layer at the new position into the carried canvas at
+  `1 - strength`. The user opacity scales the deposit. This drags paint along
+  the stroke instead of adding color.
+- Blur samples the layer under the tip into a stamp-sized temp, blurs it at
+  radius `strength * size * 0.15`, masks it with the tip, and draws it back.
+  The blur uses the canvas blur filter (a separable two-pass blur in Chromium),
+  which avoids per-stamp pixel readback. The filter string is cached by radius.
+- Direct tools keep a full-layer before-image captured at pointerdown, then
+  push a normal dirty-rect history snapshot at pointerup using that backup.
+  Undo therefore restores the painted area exactly.
+- Direct-tool temp and carried canvases are allocated once per stroke size and
+  reused; per-stamp work is limited to the stamp bounding box. Scatter and
+  other dynamics still apply. The picker previews for tools prefill a striped
+  layer so the smudge/blur effect is visible.
