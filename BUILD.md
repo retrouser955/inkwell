@@ -1,0 +1,383 @@
+# Building Inkwell
+
+Inkwell is a Tauri 2 application: a Svelte 5 + TypeScript frontend built by Vite
+and wrapped by a Rust shell. The same code base ships to Windows desktop and
+Android tablets.
+
+| Fact | Value |
+| --- | --- |
+| Product name | `inkwell` (executable `inkwell.exe` on Windows) |
+| Version | `0.1.0` (`package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`) |
+| Identifier | `com.inkwell.app` |
+| Windows target | x64, WebView2 |
+| Android | `minSdk 24`, `compileSdk`/`targetSdk` 37 |
+| Tauri CLI | 2.x (`@tauri-apps/cli` in `devDependencies`) |
+| Package manager | Yarn 1 (classic). Never use npm or pnpm for project commands. |
+
+## Common prerequisites
+
+- Node.js 20.19+ or 22.12+ (an active LTS release).
+- Yarn 1 classic. If it is missing: `npm install --global yarn`.
+- Rust stable via [rustup](https://rustup.rs).
+- Network access for the first Tauri build: the CLI downloads the bundling
+  tools (WiX, NSIS) on demand.
+- Install dependencies once per clone:
+
+  ```sh
+  yarn
+  ```
+
+Run these checks before any release build:
+
+```sh
+yarn run check   # svelte-check + svelte-kit sync
+yarn build       # frontend production build into ./build
+```
+
+`yarn run check` is used because Yarn 1 reserves `yarn check` for its own
+lockfile integrity command.
+
+---
+
+## Windows desktop
+
+### Prerequisites
+
+1. Rust with the MSVC toolchain:
+
+   ```sh
+   rustup default stable-x86_64-pc-windows-msvc
+   ```
+
+2. Visual Studio Build Tools (or Visual Studio) with the **Desktop development
+   with C++** workload, including the Windows 10/11 SDK and MSVC linker. Tauri
+   needs `link.exe`; installing plain Rust without the C++ tools is not enough.
+
+3. WebView2 Runtime. Windows 11 and up-to-date Windows 10 already have it.
+   Older machines can install the Evergreen bootstrapper from Microsoft.
+
+4. Optional: an Authenticode code-signing certificate if you want installers
+   that do not trigger SmartScreen warnings.
+
+Quick sanity check:
+
+```powershell
+rustc --version
+cargo --version
+node --version
+yarn --version
+```
+
+### Run in development
+
+```sh
+yarn tauri dev
+```
+
+This starts `yarn dev` on `http://localhost:1420` (Vite is configured with
+`strictPort`, so free port 1420 first), compiles the Rust shell in debug mode,
+and opens the app. Frontend edits hot-reload; Rust edits rebuild and restart.
+
+### Release build (installers)
+
+```sh
+yarn tauri build
+```
+
+`tauri build` runs `yarn build` through `beforeBuildCommand`, compiles the Rust
+shell in release mode (LTO + `strip`, so the first build takes several
+minutes), and then bundles installers according to
+`src-tauri/tauri.conf.json` (`"targets": "all"`).
+
+On Windows that produces both installer formats plus the raw executable:
+
+| Artifact | Path |
+| --- | --- |
+| Standalone executable | `src-tauri\target\release\inkwell.exe` |
+| MSI installer (WiX) | `src-tauri\target\release\bundle\msi\inkwell_0.1.0_x64_en-US.msi` |
+| NSIS installer | `src-tauri\target\release\bundle\nsis\inkwell_0.1.0_x64-setup.exe` |
+
+The locale suffix in the MSI filename (`en-US`) can differ if you change the
+WiX languages. The NSIS setup is the smaller, faster installer and is the usual
+choice for direct distribution; the MSI is convenient for managed/enterprise
+installs.
+
+Build only one installer type:
+
+```sh
+yarn tauri build --bundles nsis
+yarn tauri build --bundles msi
+```
+
+### Standalone `.exe` (portable build)
+
+To get just the executable with no installer packaging:
+
+```sh
+yarn tauri build --no-bundle
+```
+
+The result is `src-tauri\target\release\inkwell.exe`. Copy that single file to
+any folder (USB stick, network share) and run it. All frontend assets are
+embedded in the binary, so no `build` folder or DLLs need to travel with it.
+
+The same `inkwell.exe` is also produced by a normal `yarn tauri build`, so you
+can run a full build once and distribute either the installers or the portable
+exe.
+
+Portable-build caveats:
+
+- The WebView2 Runtime must be installed (it is part of Windows 11 and current
+  Windows 10; otherwise install Microsoft's Evergreen runtime).
+- There is no Start Menu shortcut, file association, or uninstaller. Deleting
+  the exe removes the app.
+- The portable exe is built unsigned unless you configure signing, so
+  SmartScreen may warn on other machines.
+
+### Windows code signing (optional)
+
+No signing identity is configured in this repository, so installers and the exe
+are unsigned. To sign, configure `bundle.windows` in `tauri.conf.json`
+(`certificateThumbprint`, `timestampUrl`, or a `signCommand`) or sign the
+artifacts manually with `signtool`, for example:
+
+```powershell
+signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /a `
+  "src-tauri\target\release\bundle\nsis\inkwell_0.1.0_x64-setup.exe"
+```
+
+See the Tauri Windows signing guide for the config-file form. Pass `--no-sign`
+to `yarn tauri build` if signing is configured but you want an unsigned local
+build.
+
+---
+
+## Android
+
+### Prerequisites
+
+- Android Studio (recommended, includes the SDK manager, `adb`, and a JDK), or
+  the Android command-line tools.
+- SDK components:
+  - Android SDK Platform 37
+  - Build-Tools 37.0.0
+  - NDK r27 (`27.x`)
+  - Platform Tools (`adb`)
+- JDK 17+ (the JBR bundled with Android Studio works).
+- Environment variables:
+
+  ```powershell
+  $env:JAVA_HOME    = "C:\Program Files\Android\Android Studio\jbr"
+  $env:ANDROID_HOME = "C:\Android\Sdk"
+  $env:NDK_HOME     = "$env:ANDROID_HOME\ndk\27.2.12479018"   # adjust to the installed r27 folder
+  $env:Path        += ";$env:ANDROID_HOME\platform-tools;$env:ANDROID_HOME\cmdline-tools\latest\bin"
+  ```
+
+  Set these permanently through **System Properties → Environment Variables**
+  so terminal restarts keep them. `JAVA_HOME` must point at a JDK 17 or newer.
+
+- Rust Android targets. The Tauri CLI installs missing targets on demand, but
+  you can add them up front:
+
+  ```sh
+  rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
+  ```
+
+- **Windows only:** enable **Developer Mode** (Settings → System → For
+  developers). Tauri links the compiled Rust library into the Gradle project
+  with a symbolic link, which Windows only allows in Developer Mode.
+
+### Android project setup
+
+The initialized Android project is already committed in
+`src-tauri/gen/android`, so a fresh clone does not need `init`. If the folder is
+missing (or you changed the app identifier and want to regenerate it):
+
+```sh
+yarn tauri android init
+```
+
+`init` rewrites `src-tauri/gen/android`. Commit intentional changes to that
+folder; keep `local.properties`, `keystore.properties`, and built outputs out of
+git (they are already ignored).
+
+Ensure Gradle can find the SDK, either through `ANDROID_HOME` or
+`src-tauri/gen/android/local.properties`:
+
+```properties
+sdk.dir=C\:\\Android\\Sdk
+```
+
+### Run on a tablet or emulator
+
+1. Enable **USB debugging** on the tablet (Developer options), connect it, and
+   confirm it is visible:
+
+   ```sh
+   adb devices
+   ```
+
+2. Start the dev build on the connected device:
+
+   ```sh
+   yarn tauri android dev
+   ```
+
+   The CLI builds the debug APK, installs it, and launches it. Vite runs on port
+   1420; frontend edits hot-reload on the device.
+
+To build an installable debug APK without launching it:
+
+```sh
+yarn tauri android build --debug --apk
+```
+
+| Artifact | Path |
+| --- | --- |
+| Universal debug APK | `src-tauri\gen\android\app\build\outputs\apk\universal\debug\app-universal-debug.apk` |
+| Per-ABI debug APKs (`--split-per-abi`) | `...\outputs\apk\arm64\debug\`, `...\armv7\debug\`, etc. |
+
+Debug APKs are signed with the standard Android debug key, so they install
+directly:
+
+```sh
+adb install -r "src-tauri\gen\android\app\build\outputs\apk\universal\debug\app-universal-debug.apk"
+```
+
+### Release build (APK / AAB)
+
+```sh
+yarn tauri android build
+```
+
+This builds both the APK and the AAB by default. Use `--apk` or `--aab` to build
+only one, and `--split-per-abi` for smaller per-CPU packages.
+
+| Artifact | Path |
+| --- | --- |
+| Universal release APK | `src-tauri\gen\android\app\build\outputs\apk\universal\release\app-universal-release-unsigned.apk` |
+| Per-ABI release APKs (`--split-per-abi`) | `src-tauri\gen\android\app\build\outputs\apk\arm64\release\`, `...\armv7\release\`, etc. |
+| App Bundle for Play Store | `src-tauri\gen\android\app\build\outputs\bundle\universalRelease\app-universal-release.aab` |
+
+Without a signing configuration the release APK is named
+`app-universal-release-unsigned.apk` and **cannot be installed**; set up signing
+below, or test with a `--debug` build.
+
+### Signing the Android release
+
+Android requires every release APK/AAB to be signed with your own keystore.
+
+1. Create a keystore (use `keytool.exe` from the JDK; it is also inside Android
+   Studio under `jbr\bin`):
+
+   ```powershell
+   keytool -genkeypair -v -keystore "$env:USERPROFILE\upload-keystore.jks" `
+     -keyalg RSA -keysize 2048 -validity 10000 -alias upload
+   ```
+
+   Keep the keystore file out of source control.
+
+2. Create `src-tauri\gen\android\keystore.properties` (already gitignored):
+
+   ```properties
+   password=your-keystore-password
+   keyAlias=upload
+   storeFile=C\:\\Users\\<you>\\upload-keystore.jks
+   ```
+
+3. Add the signing config to
+   `src-tauri\gen\android\app\build.gradle.kts`:
+
+   - Add this import next to the existing ones:
+
+     ```kotlin
+     import java.io.FileInputStream
+     ```
+
+   - Add a `signingConfigs` block before `buildTypes`:
+
+     ```kotlin
+     signingConfigs {
+         create("release") {
+             val keystorePropertiesFile = rootProject.file("keystore.properties")
+             val keystoreProperties = Properties()
+             if (keystorePropertiesFile.exists()) {
+                 keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+             }
+             keyAlias = keystoreProperties["keyAlias"] as String
+             keyPassword = keystoreProperties["password"] as String
+             storeFile = file(keystoreProperties["storeFile"] as String)
+             storePassword = keystoreProperties["password"] as String
+         }
+     }
+     ```
+
+   - Use it in the `release` build type:
+
+     ```kotlin
+     getByName("release") {
+         signingConfig = signingConfigs.getByName("release")
+         // ...existing configuration...
+     }
+     ```
+
+4. Rebuild:
+
+   ```sh
+   yarn tauri android build --apk
+   ```
+
+   The output is now `app-universal-release.apk` (signed). Install it with
+   `adb install -r`, or upload the `.aab` to the Play Console.
+
+As an alternative to editing the Gradle file, run `yarn tauri android build -o`
+to open the project in Android Studio and use **Build → Generate Signed
+Bundle / APK**.
+
+### Install on a tablet without a cable
+
+- Install over Wi-Fi: pair once with `adb pair <ip>:<port>` and connect with
+  `adb connect <ip>:<port>`, then run `adb install -r <apk>`.
+- Or copy the signed APK to the tablet and open it, allowing installs from the
+  file manager when prompted.
+
+---
+
+## Clean rebuilds
+
+- Frontend only: delete `build/` and `.svelte-kit/`, then rerun
+  `yarn tauri build`.
+- Rust artifacts: `cargo clean --manifest-path src-tauri/Cargo.toml`
+  (deletes `src-tauri/target`; the next build is slow).
+- Android Gradle cache: delete `src-tauri/gen/android/app/build` and
+  `src-tauri/gen/android/.gradle`.
+- Regenerate the Android project (destructive): `yarn tauri android init`.
+
+## Troubleshooting
+
+- **Port 1420 already in use / `tauri dev` fails to start.** Vite uses
+  `strictPort`; stop the other process or close the stale dev server.
+- **Android build fails creating a symlink on Windows.** Enable Developer Mode.
+- **`NDK not found` or Gradle cannot find the SDK.** Check `NDK_HOME`,
+  `ANDROID_HOME`, and `src-tauri/gen/android/local.properties`.
+- **`Unsupported class file major version`.** The JDK is too old; install JDK
+  17+ (Android Studio's JBR) and point `JAVA_HOME` at it.
+- **Release APK is `-unsigned.apk`.** Configure signing (above) or build with
+  `--debug` for testing.
+- **Installer build fails downloading WiX/NSIS.** The first bundle run needs
+  network access; `yarn tauri build --bundles nsis` is the lightest option.
+- **SmartScreen warns about the exe/installer.** Expected for unsigned builds;
+  sign the artifacts or use a code-signing certificate.
+
+## Version bumps
+
+When releasing a new version, update:
+
+- `package.json` (`version`)
+- `src-tauri/tauri.conf.json` (`version`)
+- `src-tauri/Cargo.toml` (`version`; commit the updated `Cargo.lock`)
+
+Android picks up the version into
+`src-tauri/gen/android/app/tauri.properties` during the build
+(`tauri.android.versionName` / `versionCode`), so no manual Gradle edit is
+needed.
