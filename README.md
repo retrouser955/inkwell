@@ -55,3 +55,12 @@ yarn build
 lockfile integrity command.
 
 ## Decisions
+
+- The initial view fits the whole 2048x2048 document with 48 px padding.
+  Later window resizes keep the current view instead of refitting.
+- Wheel zooms around the cursor; Alt+wheel rotates around the cursor;
+  Space+left-drag pans.
+- Two touch pointers drive pan, pinch zoom, and rotation together. A single
+  touch pointer does nothing.
+- Zoom is clamped to 0.1x–32x. Layers switch to nearest-neighbor sampling
+  above 2x zoom.
