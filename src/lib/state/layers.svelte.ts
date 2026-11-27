@@ -32,6 +32,7 @@ export class LayerState {
   activeLayerId = $state("");
   /** Bumped whenever a cached thumbnail is redrawn. */
   thumbnailRevision = $state(0);
+  readonly maxLayers = MAX_LAYERS;
 
   private document: Document | null = null;
   private unsubscribe: (() => void) | null = null;

@@ -371,11 +371,13 @@
 <div class="layers-panel" bind:this={panelElement} role="dialog" aria-label="Layers">
   <div class="panel-header">
     <span class="title">Layers</span>
+    <span class="layer-count">{layers.layers.length}/{layers.maxLayers}</span>
     <button
       type="button"
       class="add-button"
       aria-label="Add layer"
-      title="Add layer"
+      title={layers.canAddLayer ? "Add layer" : "Layer limit reached"}
+      disabled={!layers.canAddLayer}
       onclick={addLayer}
     >
       <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -569,6 +571,7 @@
         type="button"
         class="menu-item"
         role="menuitem"
+        disabled={!layers.canAddLayer}
         onclick={() => duplicateLayer(menuLayer)}
       >
         Duplicate
@@ -661,6 +664,12 @@
     letter-spacing: 0.04em;
   }
 
+  .layer-count {
+    color: rgba(255, 255, 255, 0.5);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+
   .add-button {
     display: grid;
     place-items: center;
@@ -682,6 +691,12 @@
 
   .add-button:focus-visible {
     background-color: rgba(255, 255, 255, 0.12);
+  }
+
+  .add-button:disabled {
+    opacity: 0.35;
+    cursor: default;
+    background: transparent;
   }
 
   .add-button svg {

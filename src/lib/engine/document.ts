@@ -319,10 +319,12 @@ export class Document {
     const lowerContext = lower.canvas.getContext("2d");
     if (!lowerContext) return false;
 
-    const before = new OffscreenCanvas(this.width, this.height);
-    const beforeContext = before.getContext("2d");
-    if (!beforeContext) return false;
-    beforeContext.drawImage(lower.canvas, 0, 0);
+    const before = lowerContext.getImageData(
+      0,
+      0,
+      this.width,
+      this.height,
+    );
 
     const previousActiveId = this.activeLayerId;
 
@@ -339,13 +341,7 @@ export class Document {
     };
 
     const restorePixels = () => {
-      lowerContext.save();
-      lowerContext.setTransform(1, 0, 0, 1, 0, 0);
-      lowerContext.globalAlpha = 1;
-      lowerContext.globalCompositeOperation = "source-over";
-      lowerContext.clearRect(0, 0, this.width, this.height);
-      lowerContext.drawImage(before, 0, 0);
-      lowerContext.restore();
+      lowerContext.putImageData(before, 0, 0);
       markLayerDirty(lower);
     };
 
@@ -356,7 +352,7 @@ export class Document {
     this.pushHistory(
       new DocumentEditEntry(
         "Merge Down",
-        this.layerBytes(),
+        before.data.byteLength,
         () => {
           restorePixels();
           this.layers.splice(Math.min(index, this.layers.length), 0, upper);

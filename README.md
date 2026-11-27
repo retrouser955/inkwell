@@ -34,6 +34,10 @@ Android tablets.
 - A Procreate-style layers panel opened from the top bar: cached thumbnails,
   active-layer highlight, rename, duplicate, clear, merge down, delete, lock,
   alpha lock, clipping, opacity and blend controls, and drag-to-reorder.
+- Keyboard layer shortcuts (Ctrl/Cmd+Shift+N, Ctrl/Cmd+J, Ctrl/Cmd+E, Delete)
+  and a layer-count guard in the panel header.
+- A dev-only layer undo self-test that checks every layer operation, undo, and
+  redo against layer state and pixel hashes.
 - Minimal UI: translucent top bar (brush/eraser, undo, redo, color), vertical
   size and opacity sliders, HSV color picker, and a brush-size cursor.
 - Pen and mouse drawing; touch gestures for pan, pinch zoom, rotate,
@@ -187,6 +191,20 @@ lockfile integrity command.
 - Reordering drags from the right-side handle with pointer capture, shows an
   insertion line in display order, and only calls `moveLayer` on release. The
   target document index is `count - 1 - gap` because the list is reversed.
+- Layer shortcuts live on the window: Ctrl/Cmd+Shift+N adds above the active
+  layer, Ctrl/Cmd+J duplicates it, Ctrl/Cmd+E merges it down, and Delete clears
+  it. Delete only fires when focus is on the page body, so typing in a field or
+  using a focused control cannot clear a layer. Blocked actions use the same
+  toasts as the panel.
+- The panel header shows `count/20`. "+" and Duplicate are disabled at the cap;
+  the keyboard shortcuts still report "Layer limit reached (20)".
+- The dev self-test builds an isolated 64x64 document with alpha-holed pixels,
+  runs rename, opacity, blend, add, duplicate, clear, reorder, merge down, and
+  delete, snapshots layer state plus an FNV pixel hash after each step, then
+  undoes all and redoes all, logging PASS/FAIL per operation. It runs from
+  `?selftest` or F3 and only in dev builds.
+- Merge-down undo stores the lower layer's `ImageData` instead of a canvas copy,
+  so restoring alpha-edited pixels is bit-exact.
 - `Document.onChange(cb)` returns an unsubscribe function. The page subscribes
   the renderer and routes brush progress through `emitChange`; history undo and
   redo also emit one change after the entry runs.

@@ -61,6 +61,94 @@
     history?.redo();
   };
 
+  const addLayerShortcut = () => {
+    if (!layers.addLayer()) showToast("Layer limit reached (20)");
+  };
+
+  const duplicateLayerShortcut = () => {
+    const layer = layers.activeLayer;
+    if (!layer) return;
+    if (!layers.duplicateLayer(layer.id)) {
+      showToast("Layer limit reached (20)");
+    }
+  };
+
+  const mergeLayerShortcut = () => {
+    const layer = layers.activeLayer;
+    if (!layer) return;
+    if (layers.mergeDown(layer.id)) return;
+
+    const bottomId = layers.layers[0]?.id;
+    showToast(
+      bottomId === layer.id
+        ? "Can't merge the bottom layer"
+        : "Layer is locked",
+    );
+  };
+
+  const clearLayerShortcut = () => {
+    const layer = layers.activeLayer;
+    if (!layer) return;
+    if (!layers.clearLayer(layer.id)) showToast("Layer is locked");
+  };
+
+  $effect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target;
+
+      if (event.key === "Delete") {
+        if (event.ctrlKey || event.metaKey || event.altKey) return;
+        if (target !== document.body && target !== document.documentElement) {
+          return;
+        }
+        event.preventDefault();
+        clearLayerShortcut();
+        return;
+      }
+
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      if (isEditable(target)) return;
+
+      const key = event.key.toLowerCase();
+      if (key === "n" && event.shiftKey) {
+        event.preventDefault();
+        addLayerShortcut();
+      } else if (key === "j" && !event.shiftKey) {
+        event.preventDefault();
+        duplicateLayerShortcut();
+      } else if (key === "e" && !event.shiftKey) {
+        event.preventDefault();
+        mergeLayerShortcut();
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
+  $effect(() => {
+    if (!import.meta.env.DEV) return;
+
+    const runSelfTest = () => {
+      void import("$lib/dev/layerSelfTest").then(
+        ({ runLayerSelfTest }) => runLayerSelfTest(),
+      );
+    };
+
+    if (new URLSearchParams(window.location.search).has("selftest")) {
+      runSelfTest();
+    }
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "F3") return;
+      event.preventDefault();
+      runSelfTest();
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
   $effect(() => {
     const canvas = canvasElement;
     if (!canvas) return;
@@ -164,6 +252,16 @@
       engine.mode = tools.tool;
     }
   });
+
+  function isEditable(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    if (target.isContentEditable) return true;
+
+    const tagName = target.tagName;
+    return (
+      tagName === "INPUT" || tagName === "TEXTAREA" || tagName === "SELECT"
+    );
+  }
 </script>
 
 <main class="workspace">
