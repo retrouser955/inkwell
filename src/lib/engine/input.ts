@@ -1,4 +1,5 @@
-import type { Viewport } from "./viewport";
+import type { BrushEngine } from "./brush";
+import type { DocPoint, Viewport } from "./viewport";
 
 interface PointerState {
   screenX: number;
@@ -9,14 +10,19 @@ const WHEEL_ZOOM_SPEED = 0.0015;
 const WHEEL_ROTATE_SPEED = 0.0015;
 const LINE_HEIGHT = 16;
 const PAGE_HEIGHT = 100;
+const MOUSE_PRESSURE = 0.5;
 
 export class ViewportInput {
   private readonly canvas: HTMLCanvasElement;
   private readonly viewport: Viewport;
+  private readonly brush: BrushEngine;
   private readonly onChange: () => void;
 
   private readonly pointers = new Map<number, PointerState>();
+  private readonly activePenPointers = new Set<number>();
+  private readonly scratchDocPoint: DocPoint = { docX: 0, docY: 0 };
 
+  private strokePointerId: number | null = null;
   private spaceDown = false;
   private panPointerId: number | null = null;
   private lastPanScreenX = 0;
@@ -33,10 +39,12 @@ export class ViewportInput {
   constructor(
     canvas: HTMLCanvasElement,
     viewport: Viewport,
+    brush: BrushEngine,
     onChange: () => void,
   ) {
     this.canvas = canvas;
     this.viewport = viewport;
+    this.brush = brush;
     this.onChange = onChange;
 
     canvas.addEventListener("pointerdown", this.onPointerDown);
@@ -51,6 +59,9 @@ export class ViewportInput {
   }
 
   destroy(): void {
+    this.endStroke();
+    this.activePenPointers.clear();
+
     this.canvas.removeEventListener("pointerdown", this.onPointerDown);
     this.canvas.removeEventListener("pointermove", this.onPointerMove);
     this.canvas.removeEventListener("pointerup", this.onPointerEnd);
@@ -67,21 +78,41 @@ export class ViewportInput {
   }
 
   private readonly onPointerDown = (event: PointerEvent) => {
-    if (event.pointerType === "touch") {
-      this.trackTouchPointer(event);
+    if (event.pointerType === "pen") {
+      this.activePenPointers.add(event.pointerId);
+      this.cancelTouchPointers();
+      this.beginStroke(event);
       return;
     }
 
-    if (
-      event.pointerType === "mouse" &&
-      event.button === 0 &&
-      this.spaceDown
-    ) {
-      this.beginPan(event);
+    if (event.pointerType === "mouse") {
+      if (this.activePenPointers.size > 0) return;
+      if (event.button !== 0) return;
+
+      if (this.spaceDown) {
+        this.beginPan(event);
+      } else {
+        this.beginStroke(event);
+      }
+      return;
+    }
+
+    if (event.pointerType === "touch") {
+      if (this.activePenPointers.size > 0) {
+        event.preventDefault();
+        return;
+      }
+      this.trackTouchPointer(event);
     }
   };
 
   private readonly onPointerMove = (event: PointerEvent) => {
+    if (event.pointerId === this.strokePointerId) {
+      this.extendStroke(event);
+      event.preventDefault();
+      return;
+    }
+
     const pointer = this.pointers.get(event.pointerId);
     if (pointer) {
       pointer.screenX = event.offsetX;
@@ -119,6 +150,15 @@ export class ViewportInput {
   };
 
   private readonly onPointerEnd = (event: PointerEvent) => {
+    if (event.pointerType === "pen") {
+      this.activePenPointers.delete(event.pointerId);
+    }
+
+    if (event.pointerId === this.strokePointerId) {
+      this.endStroke();
+      return;
+    }
+
     if (this.pointers.delete(event.pointerId)) {
       this.releasePointerCapture(event.pointerId);
 
@@ -184,10 +224,78 @@ export class ViewportInput {
 
   private readonly onWindowBlur = () => {
     this.spaceDown = false;
+
+    if (this.strokePointerId !== null) {
+      this.endStroke();
+    }
+    this.activePenPointers.clear();
+
     if (this.panPointerId !== null) {
       this.endPan(this.panPointerId);
     }
+
+    for (const pointerId of this.pointers.keys()) {
+      this.releasePointerCapture(pointerId);
+    }
+    this.pointers.clear();
+    this.endGesture();
   };
+
+  private beginStroke(event: PointerEvent): void {
+    this.endStroke();
+
+    if (this.panPointerId !== null) {
+      this.endPan(this.panPointerId);
+    }
+
+    this.strokePointerId = event.pointerId;
+    this.setPointerCapture(event.pointerId);
+
+    const docPoint = this.viewport.screenToDoc(
+      event.offsetX,
+      event.offsetY,
+      this.scratchDocPoint,
+    );
+    const isPen = event.pointerType === "pen";
+    this.brush.begin(
+      docPoint.docX,
+      docPoint.docY,
+      isPen ? clamp01(event.pressure) : MOUSE_PRESSURE,
+    );
+    event.preventDefault();
+  }
+
+  private extendStroke(event: PointerEvent): void {
+    const isPen = event.pointerType === "pen";
+    const coalesced = event.getCoalescedEvents?.() ?? [];
+
+    for (let i = 0; i < coalesced.length; i++) {
+      this.extendStrokePoint(coalesced[i], isPen);
+    }
+    this.extendStrokePoint(event, isPen);
+  }
+
+  private extendStrokePoint(event: PointerEvent, isPen: boolean): void {
+    const docPoint = this.viewport.screenToDoc(
+      event.offsetX,
+      event.offsetY,
+      this.scratchDocPoint,
+    );
+    this.brush.extend(
+      docPoint.docX,
+      docPoint.docY,
+      isPen ? clamp01(event.pressure) : MOUSE_PRESSURE,
+    );
+  }
+
+  private endStroke(): void {
+    const pointerId = this.strokePointerId;
+    if (pointerId === null) return;
+
+    this.strokePointerId = null;
+    this.brush.end();
+    this.releasePointerCapture(pointerId);
+  }
 
   private trackTouchPointer(event: PointerEvent): void {
     this.pointers.set(event.pointerId, {
@@ -202,6 +310,16 @@ export class ViewportInput {
     } else if (this.pointers.size > 2) {
       this.endGesture();
     }
+  }
+
+  private cancelTouchPointers(): void {
+    if (this.pointers.size === 0) return;
+
+    for (const pointerId of this.pointers.keys()) {
+      this.releasePointerCapture(pointerId);
+    }
+    this.pointers.clear();
+    this.endGesture();
   }
 
   private beginPan(event: PointerEvent): void {
@@ -317,6 +435,10 @@ export class ViewportInput {
       // The pointer may already be inactive.
     }
   }
+}
+
+function clamp01(value: number): number {
+  return value < 0 ? 0 : value > 1 ? 1 : value;
 }
 
 function isEditable(target: EventTarget | null): boolean {

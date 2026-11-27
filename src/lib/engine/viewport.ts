@@ -147,20 +147,28 @@ export class Viewport {
     m.f = k * (sin * offsetX + cos * offsetY) + screenY;
   }
 
-  screenToDoc(screenX: number, screenY: number): DocPoint {
+  screenToDoc(screenX: number, screenY: number): DocPoint;
+  screenToDoc(screenX: number, screenY: number, out: DocPoint): DocPoint;
+  screenToDoc(
+    screenX: number,
+    screenY: number,
+    out?: DocPoint,
+  ): DocPoint {
+    const result = out ?? { docX: 0, docY: 0 };
     const m = this.matrix;
     const determinant = m.a * m.d - m.b * m.c;
     if (Math.abs(determinant) < 1e-12) {
-      return { docX: 0, docY: 0 };
+      result.docX = 0;
+      result.docY = 0;
+      return result;
     }
 
     const x = screenX - m.e;
     const y = screenY - m.f;
 
-    return {
-      docX: (m.d * x - m.c * y) / determinant,
-      docY: (-m.b * x + m.a * y) / determinant,
-    };
+    result.docX = (m.d * x - m.c * y) / determinant;
+    result.docY = (-m.b * x + m.a * y) / determinant;
+    return result;
   }
 
   docToScreen(docX: number, docY: number): ScreenPoint {

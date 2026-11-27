@@ -9,7 +9,10 @@ export class Document {
   readonly width: number;
   readonly height: number;
   readonly layers: Layer[] = [];
+  readonly strokeCanvas: OffscreenCanvas;
   activeLayer: Layer;
+  strokeActive = false;
+  strokeOpacity = 1;
 
   constructor(width = 2048, height = 2048) {
     this.width = width;
@@ -20,6 +23,7 @@ export class Document {
 
     this.layers.push(background, layer1);
     this.activeLayer = layer1;
+    this.strokeCanvas = new OffscreenCanvas(width, height);
   }
 }
 

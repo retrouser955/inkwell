@@ -154,8 +154,13 @@ export class Canvas2DRenderer implements Renderer {
     context.imageSmoothingQuality = "low";
 
     for (const layer of this.document.layers) {
-      if (layer.visible) {
-        context.drawImage(layer.canvas, 0, 0);
+      if (!layer.visible) continue;
+      context.drawImage(layer.canvas, 0, 0);
+
+      if (layer === this.document.activeLayer && this.document.strokeActive) {
+        context.globalAlpha = this.document.strokeOpacity;
+        context.drawImage(this.document.strokeCanvas, 0, 0);
+        context.globalAlpha = 1;
       }
     }
   }

@@ -64,3 +64,10 @@ lockfile integrity command.
   touch pointer does nothing.
 - Zoom is clamped to 0.1x–32x. Layers switch to nearest-neighbor sampling
   above 2x zoom.
+- Brush defaults: size 64 doc px, opacity 1, flow 1, hardness 0.8, spacing
+  0.1, pressure-to-size 0.8, pressure-to-opacity 0.5, smoothing 0.4.
+- Mouse pressure is fixed at 0.5; pen pressure comes from the pointer event.
+  Touch never draws, and touch is ignored while a pen is down.
+- Flow is applied per stamp. Opacity is applied once when the completed stroke
+  buffer is composited onto the active layer.
+- Smoothing is capped at 0.99 so the maximum setting still advances.
