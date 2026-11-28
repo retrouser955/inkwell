@@ -323,8 +323,8 @@ uploads the packages as workflow artifacts:
 | --- | --- | --- |
 | Desktop (`windows-x64`) | `windows-latest` | MSI and NSIS installers |
 | Desktop (`macos-universal`) | `macos-latest` | Universal `.app` and `.dmg` (arm64 + x64) |
-| Desktop (`linux-x64`) | `ubuntu-22.04` | `.deb`, `.rpm`, and `.AppImage` |
-| Android | `ubuntu-latest` | Debug or signed release APK, plus AAB when signed |
+| Desktop (`linux-x64`) | `ubuntu-22.04` | `.deb` and `.rpm` |
+| Android | `ubuntu-latest` | Signed release APK and AAB |
 
 - Triggers: pushes to `master`, pushes of `v*` tags, and manual
   `workflow_dispatch` runs. Download the results from the run summary
@@ -339,7 +339,15 @@ uploads the packages as workflow artifacts:
   `ANDROID_KEYSTORE_BASE64` (base64 of the upload keystore),
   `ANDROID_KEYSTORE_PASSWORD`, and `ANDROID_KEY_ALIAS`. The workflow then writes
   `keystore.properties` and builds a signed release APK and AAB. Without those
-  secrets it builds a debug APK, which installs with the standard debug key.
+  secrets it generates a throwaway keystore on the runner and signs the release
+  build with that, so the artifact is installable (installing a later build over
+  it needs an uninstall first, because each run uses a different key).
+- The Linux job builds only `.deb` and `.rpm`. The AppImage bundles WebKitGTK
+  and is 70-100 MB even though the app itself is a few MB, so it is left out of
+  CI; build it locally with `yarn tauri build --bundles appimage`.
+- The Android job never builds a debug APK because it keeps Rust debug symbols:
+  a universal debug APK is around 500 MB, while the universal release APK is
+  around 20 MB and the AAB around 10 MB.
 
 To reproduce a CI build locally, use the same versions and run
 `yarn install --frozen-lockfile` before `yarn tauri build`.

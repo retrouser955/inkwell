@@ -39,7 +39,10 @@ jobs:
           - name: linux-x64
             os: ubuntu-22.04
             rust-targets: ""
-            args: ""
+            # The AppImage bundles WebKitGTK and pushes the artifact past 100 MB.
+            # CI ships the system-library deb/rpm packages; build an AppImage
+            # locally with `yarn tauri build --bundles appimage`.
+            args: --bundles deb,rpm
             bundle-dir: src-tauri/target/release/bundle
     steps:
       - uses: actions/checkout@v7
@@ -59,6 +62,7 @@ jobs:
             libwebkit2gtk-4.1-dev \
             libxdo-dev \
             patchelf \
+            rpm \
             wget
 
       - name: Set up Node.js
@@ -152,32 +156,37 @@ jobs:
         run: yarn install --frozen-lockfile
 
       - name: Prepare Android signing
-        id: signing
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-            echo "No keystore secrets configured, building a debug APK."
-            exit 0
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/inkwell-upload.jks"
+            store_file="$RUNNER_TEMP/inkwell-upload.jks"
+            alias="$KEY_ALIAS"
+            password="$KEYSTORE_PASSWORD"
+            echo "Signing with the upload keystore from repository secrets."
+          else
+            # Debug APKs keep Rust debug symbols and balloon past 500 MB for a
+            # universal build. Sign a release build with a throwaway key instead
+            # so the artifact stays small and still installs.
+            store_file="$RUNNER_TEMP/inkwell-ci.jks"
+            alias="ci"
+            password="inkwell-ci"
+            keytool -genkeypair -keystore "$store_file" -storepass "$password" \
+              -keypass "$password" -alias "$alias" -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=Inkwell CI"
+            echo "No keystore secrets configured, signing with a throwaway CI key."
           fi
-          echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/inkwell-upload.jks"
           cat > src-tauri/gen/android/keystore.properties <<EOF
-          storeFile=$RUNNER_TEMP/inkwell-upload.jks
-          keyAlias=$KEY_ALIAS
-          password=$KEYSTORE_PASSWORD
+          storeFile=$store_file
+          keyAlias=$alias
+          password=$password
           EOF
-          echo "signed=true" >> "$GITHUB_OUTPUT"
 
-      - name: Build signed APK and AAB
-        if: steps.signing.outputs.signed == 'true'
+      - name: Build APK and AAB
         run: yarn tauri android build --apk --aab
-
-      - name: Build debug APK
-        if: steps.signing.outputs.signed != 'true'
-        run: yarn tauri android build --debug --apk
 
       - name: Upload Android packages
         uses: actions/upload-artifact@v7

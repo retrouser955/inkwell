@@ -810,9 +810,14 @@ I had leftover opencode go credits so this was a project I created as an experim
   `master`, `v*` tags, and manual dispatch. It publishes workflow artifacts rather
   than GitHub Releases. Desktop builds are unsigned, and macOS ships as a
   universal (arm64 + x64) app and dmg.
-- Android CI signs a release APK/AAB only when the keystore secrets exist
-  (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`);
-  otherwise it builds a debug APK so every run has an installable package.
+- Android CI always signs a release APK/AAB. It uses the upload keystore when the
+  secrets exist (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
+  `ANDROID_KEY_ALIAS`); otherwise it generates a throwaway keystore on the
+  runner, because a universal debug APK keeps Rust debug symbols and is about
+  500 MB while the release APK is about 20 MB.
+- The Linux CI job builds only `.deb` and `.rpm`. Tauri's AppImage bundles
+  WebKitGTK and is 70-100 MB even for a small app, so CI leaves it out; build it
+  locally with `yarn tauri build --bundles appimage`.
 - The app icon is a flat, retro brush mark: cream rounded tile, mustard disc,
   ink brush, and terracotta ferrule. `src-tauri/icons/app-icon.svg` is the
   master artwork. `app-icon.manifest.json` feeds it to `yarn tauri icon` so the
