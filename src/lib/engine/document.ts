@@ -1,4 +1,4 @@
-import type { History, HistoryEntry } from "./history";
+import type { History, HistoryEntry, Rect } from "./history";
 import {
   blendToCompositeOperation,
   createLayer,
@@ -10,9 +10,11 @@ import {
   createCompositeBuffers,
 } from "./renderer";
 import type { CompositeBuffers } from "./renderer";
-import { Selection } from "./selection/selection";
+import { scanMaskBounds, Selection } from "./selection/selection";
 import type { SelectMode, SelectionSource } from "./selection/selection";
 import type { SelectionPreview } from "./selection/selectTool";
+import { FloatingSelection } from "./selection/transform";
+import type { TransformRect } from "./selection/transform";
 
 export type { BlendMode, Layer } from "./layer";
 export type {
@@ -75,6 +77,12 @@ export class Document {
   readonly selection: Selection;
   /** Transient drag shape for the select tool; never part of the document. */
   selectionPreview: SelectionPreview | null = null;
+  /** Lift pixels currently being transformed, or null. */
+  floatingSelection: FloatingSelection | null = null;
+  /** True while the pointer is actively moving a transform handle. */
+  transformDragging = false;
+  /** Bumped on any floating matrix change so the renderer recomposites. */
+  transformVersion = 0;
   strokeActive = false;
   strokeGrained = false;
   strokeClipped = false;
@@ -83,6 +91,8 @@ export class Document {
 
   private history: History | null = null;
   private readonly changeListeners = new Set<() => void>();
+  private readonly noticeListeners = new Set<(message: string) => void>();
+  private readonly transformListeners = new Set<(active: boolean) => void>();
   private nextLayerId = 0;
   private nextLayerNumber = 1;
   private disposed = false;
@@ -166,8 +176,16 @@ export class Document {
     this.strokeErases = false;
 
     this.changeListeners.clear();
+    this.noticeListeners.clear();
+    this.transformListeners.clear();
     this.history = null;
     this.selection.dispose();
+
+    if (this.floatingSelection) {
+      this.floatingSelection.dispose();
+      this.floatingSelection = null;
+    }
+    this.transformDragging = false;
 
     for (const layer of this.layers) {
       layer.canvas.width = 1;
@@ -219,6 +237,30 @@ export class Document {
     for (const listener of this.changeListeners) listener();
   }
 
+  /** Subscribes to short user-facing refusals such as locked layers. */
+  onNotice(listener: (message: string) => void): () => void {
+    this.noticeListeners.add(listener);
+    return () => {
+      this.noticeListeners.delete(listener);
+    };
+  }
+
+  emitNotice(message: string): void {
+    for (const listener of this.noticeListeners) listener(message);
+  }
+
+  /** Notifies the page when a floating transform starts or ends. */
+  onTransformChange(listener: (active: boolean) => void): () => void {
+    this.transformListeners.add(listener);
+    return () => {
+      this.transformListeners.delete(listener);
+    };
+  }
+
+  markTransformChanged(): void {
+    this.transformVersion++;
+  }
+
   getLayer(id: string): Layer | undefined {
     const layers = this.layers;
     for (let i = 0; i < layers.length; i++) {
@@ -231,6 +273,7 @@ export class Document {
     if (!this.getLayer(id)) return false;
     if (id === this.activeLayerId) return true;
 
+    this.ensureTransformCommitted();
     this.activeLayerId = id;
     this.emitChange();
     return true;
@@ -238,6 +281,7 @@ export class Document {
 
   /** Inserts a transparent layer above `afterId`, defaulting to the active layer. */
   addLayer(afterId?: string): Layer | null {
+    this.ensureTransformCommitted();
     if (this.layers.length >= MAX_LAYERS) return null;
 
     const anchorIndex = this.indexOf(afterId ?? this.activeLayerId);
@@ -270,6 +314,7 @@ export class Document {
   }
 
   removeLayer(id: string): boolean {
+    this.ensureTransformCommitted();
     if (this.layers.length <= 1) return false;
 
     const index = this.indexOf(id);
@@ -305,6 +350,7 @@ export class Document {
   }
 
   duplicateLayer(id: string): Layer | null {
+    this.ensureTransformCommitted();
     if (this.layers.length >= MAX_LAYERS) return null;
 
     const index = this.indexOf(id);
@@ -356,6 +402,7 @@ export class Document {
 
   /** Moves a layer to a bottom-to-top index, clamped into range. */
   moveLayer(id: string, newIndex: number): boolean {
+    this.ensureTransformCommitted();
     const from = this.indexOf(id);
     if (from < 0) return false;
 
@@ -377,6 +424,7 @@ export class Document {
   }
 
   updateLayer(id: string, partial: LayerProperties): boolean {
+    this.ensureTransformCommitted();
     const layer = this.getLayer(id);
     if (!layer) return false;
 
@@ -403,6 +451,7 @@ export class Document {
    * Callers commit the interaction through updateLayer afterwards.
    */
   previewLayer(id: string, partial: LayerProperties): boolean {
+    this.ensureTransformCommitted();
     const layer = this.getLayer(id);
     if (!layer) return false;
 
@@ -412,6 +461,7 @@ export class Document {
   }
 
   clearLayer(id: string): boolean {
+    this.ensureTransformCommitted();
     const layer = this.getLayer(id);
     if (!layer || layer.locked) return false;
 
@@ -447,6 +497,7 @@ export class Document {
    * a canvas flip: the whole artwork must stay aligned.
    */
   flipDocument(axis: FlipAxis): boolean {
+    this.ensureTransformCommitted();
     if (this.strokeActive) return false;
 
     const ids = this.layers.map((layer) => layer.id);
@@ -467,6 +518,7 @@ export class Document {
 
   /** Mirrors one layer. Locked layers refuse the change. */
   flipLayer(id: string, axis: FlipAxis): boolean {
+    this.ensureTransformCommitted();
     if (this.strokeActive) return false;
 
     const layer = this.getLayer(id);
@@ -489,18 +541,22 @@ export class Document {
   }
 
   selectAll(): boolean {
+    this.ensureTransformCommitted();
     return this.selection.selectAll();
   }
 
   deselect(): boolean {
+    this.ensureTransformCommitted();
     return this.selection.deselect();
   }
 
   invertSelection(): boolean {
+    this.ensureTransformCommitted();
     return this.selection.invert();
   }
 
   featherSelection(radiusPx: number): boolean {
+    this.ensureTransformCommitted();
     return this.selection.feather(radiusPx);
   }
 
@@ -508,6 +564,7 @@ export class Document {
     draw: (context: OffscreenCanvasRenderingContext2D) => void,
     mode: SelectMode = "replace",
   ): boolean {
+    this.ensureTransformCommitted();
     return this.selection.applyShape(draw, mode);
   }
 
@@ -523,6 +580,7 @@ export class Document {
     mode: SelectMode = "replace",
     sample: WandSample = "layer",
   ): boolean {
+    this.ensureTransformCommitted();
     let source: SelectionSource;
     if (sample === "composite") {
       const composite = this.compositeSource();
@@ -542,8 +600,312 @@ export class Document {
     );
   }
 
+  /**
+   * Lifts the selected pixels into a floating canvas and erases them from the
+   * active layer. Cancel restores the snapshot; commit pushes one history
+   * entry for the layer and mask together.
+   */
+  beginTransform(): boolean {
+    if (this.floatingSelection) return true;
+    if (this.strokeActive) return false;
+
+    const bounds = this.selection.bounds;
+    if (!bounds) {
+      this.emitNotice("Nothing selected");
+      return false;
+    }
+
+    const layer = this.activeLayer;
+    if (layer.locked) {
+      this.emitNotice("Layer is locked");
+      return false;
+    }
+    if (!layer.visible) {
+      this.emitNotice("Layer is hidden");
+      return false;
+    }
+
+    const layerContext = layer.canvas.getContext("2d");
+    if (!layerContext) return false;
+
+    const srcRect: TransformRect = {
+      x: bounds.x,
+      y: bounds.y,
+      w: bounds.w,
+      h: bounds.h,
+    };
+    const beforeSnapshot = layerContext.getImageData(
+      srcRect.x,
+      srcRect.y,
+      srcRect.w,
+      srcRect.h,
+    );
+
+    const canvas = new OffscreenCanvas(srcRect.w, srcRect.h);
+    const context = canvas.getContext("2d");
+    if (!context) return false;
+
+    context.drawImage(
+      layer.canvas,
+      srcRect.x,
+      srcRect.y,
+      srcRect.w,
+      srcRect.h,
+      0,
+      0,
+      srcRect.w,
+      srcRect.h,
+    );
+    context.globalCompositeOperation = "destination-in";
+    context.drawImage(
+      this.selection.mask,
+      srcRect.x,
+      srcRect.y,
+      srcRect.w,
+      srcRect.h,
+      0,
+      0,
+      srcRect.w,
+      srcRect.h,
+    );
+    context.globalCompositeOperation = "source-over";
+
+    layerContext.save();
+    layerContext.setTransform(1, 0, 0, 1, 0, 0);
+    layerContext.globalAlpha = 1;
+    layerContext.globalCompositeOperation = "destination-out";
+    layerContext.drawImage(
+      this.selection.mask,
+      srcRect.x,
+      srcRect.y,
+      srcRect.w,
+      srcRect.h,
+      srcRect.x,
+      srcRect.y,
+      srcRect.w,
+      srcRect.h,
+    );
+    layerContext.restore();
+    markLayerDirty(layer);
+
+    this.floatingSelection = new FloatingSelection(
+      canvas,
+      srcRect,
+      layer.id,
+      beforeSnapshot,
+    );
+    this.transformDragging = false;
+    this.markTransformChanged();
+    this.emitTransformChange();
+    this.emitChange();
+    return true;
+  }
+
+  /** Draws the floating pixels and transformed mask, then pushes one entry. */
+  commitTransform(): void {
+    const floating = this.floatingSelection;
+    if (!floating) return;
+
+    const layer = this.getLayer(floating.layerId);
+    const layerContext = layer?.canvas.getContext("2d");
+    const selectionContext = this.selection.mask.getContext("2d");
+    if (!layer || !layerContext || !selectionContext) {
+      this.cancelTransform();
+      return;
+    }
+
+    floating.updateDocumentBounds();
+    const newBounds = floating.documentBounds;
+    const union = clampRect(
+      unionRects(floating.srcRect, {
+        x: newBounds.x,
+        y: newBounds.y,
+        w: newBounds.w,
+        h: newBounds.h,
+      }),
+      this.width,
+      this.height,
+    );
+    if (!union) {
+      this.cancelTransform();
+      return;
+    }
+
+    // The layer has been erased inside srcRect since the lift. Restore those
+    // original pixels into the union snapshot so undo covers the whole region.
+    const layerBefore = layerContext.getImageData(
+      union.x,
+      union.y,
+      union.width,
+      union.height,
+    );
+    patchFromSnapshot(layerBefore, union, floating.beforeSnapshot, floating.srcRect);
+
+    layerContext.save();
+    layerContext.setTransform(1, 0, 0, 1, 0, 0);
+    layerContext.globalAlpha = 1;
+    layerContext.globalCompositeOperation = layer.alphaLock
+      ? "source-atop"
+      : "source-over";
+    const matrix = floating.matrix;
+    layerContext.setTransform(
+      matrix.a,
+      matrix.b,
+      matrix.c,
+      matrix.d,
+      matrix.e,
+      matrix.f,
+    );
+    layerContext.imageSmoothingEnabled = !floating.isIntegerTranslation();
+    layerContext.imageSmoothingQuality = "high";
+    layerContext.drawImage(floating.canvas, 0, 0);
+    layerContext.restore();
+    markLayerDirty(layer);
+
+    const layerAfter = layerContext.getImageData(
+      union.x,
+      union.y,
+      union.width,
+      union.height,
+    );
+
+    const croppedMask = new OffscreenCanvas(
+      floating.srcRect.w,
+      floating.srcRect.h,
+    );
+    const croppedMaskContext = croppedMask.getContext("2d");
+    const newMask = new OffscreenCanvas(this.width, this.height);
+    const newMaskContext = newMask.getContext("2d");
+    if (!croppedMaskContext || !newMaskContext) {
+      this.cancelTransform();
+      return;
+    }
+
+    croppedMaskContext.drawImage(
+      this.selection.mask,
+      floating.srcRect.x,
+      floating.srcRect.y,
+      floating.srcRect.w,
+      floating.srcRect.h,
+      0,
+      0,
+      floating.srcRect.w,
+      floating.srcRect.h,
+    );
+    newMaskContext.imageSmoothingEnabled = !floating.isIntegerTranslation();
+    newMaskContext.imageSmoothingQuality = "high";
+    newMaskContext.setTransform(
+      matrix.a,
+      matrix.b,
+      matrix.c,
+      matrix.d,
+      matrix.e,
+      matrix.f,
+    );
+    newMaskContext.drawImage(croppedMask, 0, 0);
+
+    const newMaskBounds = scanMaskBounds(newMask);
+    const maskUnion = clampRect(
+      newMaskBounds
+        ? unionRects(floating.srcRect, {
+            x: newMaskBounds.x,
+            y: newMaskBounds.y,
+            w: newMaskBounds.w,
+            h: newMaskBounds.h,
+          })
+        : floating.srcRect,
+      this.width,
+      this.height,
+    );
+    if (!maskUnion) {
+      this.cancelTransform();
+      return;
+    }
+
+    const maskBefore = selectionContext.getImageData(
+      maskUnion.x,
+      maskUnion.y,
+      maskUnion.width,
+      maskUnion.height,
+    );
+    this.selection.replaceMask(newMask, newMaskBounds);
+    const maskAfter = selectionContext.getImageData(
+      maskUnion.x,
+      maskUnion.y,
+      maskUnion.width,
+      maskUnion.height,
+    );
+
+    this.pushHistory(
+      new TransformEntry(
+        this,
+        floating.layerId,
+        union,
+        layerBefore,
+        layerAfter,
+        maskUnion,
+        maskBefore,
+        maskAfter,
+        floating.srcRect,
+        newMaskBounds,
+      ),
+    );
+
+    floating.dispose();
+    this.floatingSelection = null;
+    this.transformDragging = false;
+    this.markTransformChanged();
+    this.emitTransformChange();
+    this.emitChange();
+  }
+
+  /** Restores the lifted pixels exactly and pushes no history. */
+  cancelTransform(): void {
+    const floating = this.floatingSelection;
+    if (!floating) return;
+
+    const layer = this.getLayer(floating.layerId);
+    const layerContext = layer?.canvas.getContext("2d");
+    if (layer && layerContext) {
+      layerContext.putImageData(
+        floating.beforeSnapshot,
+        floating.srcRect.x,
+        floating.srcRect.y,
+      );
+      markLayerDirty(layer);
+    }
+
+    floating.dispose();
+    this.floatingSelection = null;
+    this.transformDragging = false;
+    this.markTransformChanged();
+    this.emitTransformChange();
+    this.emitChange();
+  }
+
+  /** Mirrors the floating content about its center, without history. */
+  flipTransform(axis: "h" | "v"): boolean {
+    const floating = this.floatingSelection;
+    if (!floating) return false;
+    floating.flip(axis);
+    this.markTransformChanged();
+    this.emitChange();
+    return true;
+  }
+
+  private emitTransformChange(): void {
+    const active = this.floatingSelection !== null;
+    for (const listener of this.transformListeners) listener(active);
+  }
+
+  /** Any layer or selection mutation commits an active transform first. */
+  private ensureTransformCommitted(): void {
+    if (this.floatingSelection) this.commitTransform();
+  }
+
   /** Merges a layer into the one below it, keeping the merged result undoable. */
   mergeDown(id: string): boolean {
+    this.ensureTransformCommitted();
     if (this.layers.length <= 1) return false;
 
     const index = this.indexOf(id);
@@ -769,6 +1131,88 @@ export class Document {
   }
 }
 
+class TransformEntry implements HistoryEntry {
+  readonly label = "Transform Selection";
+  readonly bytes: number;
+  private readonly document: Document;
+  private readonly layerId: string;
+  private readonly layerRect: Rect;
+  private readonly layerBefore: ImageData;
+  private readonly layerAfter: ImageData;
+  private readonly selection: Selection;
+  private readonly maskRect: Rect;
+  private readonly maskBefore: ImageData;
+  private readonly maskAfter: ImageData;
+  private readonly beforeMaskBounds: { x: number; y: number; w: number; h: number };
+  private readonly afterMaskBounds: {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  } | null;
+
+  constructor(
+    document: Document,
+    layerId: string,
+    layerRect: Rect,
+    layerBefore: ImageData,
+    layerAfter: ImageData,
+    maskRect: Rect,
+    maskBefore: ImageData,
+    maskAfter: ImageData,
+    beforeMaskBounds: { x: number; y: number; w: number; h: number },
+    afterMaskBounds: {
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+    } | null,
+  ) {
+    this.document = document;
+    this.layerId = layerId;
+    this.layerRect = layerRect;
+    this.layerBefore = layerBefore;
+    this.layerAfter = layerAfter;
+    this.selection = document.selection;
+    this.maskRect = maskRect;
+    this.maskBefore = maskBefore;
+    this.maskAfter = maskAfter;
+    this.beforeMaskBounds = beforeMaskBounds;
+    this.afterMaskBounds = afterMaskBounds;
+    this.bytes =
+      layerBefore.data.byteLength +
+      layerAfter.data.byteLength +
+      maskBefore.data.byteLength +
+      maskAfter.data.byteLength;
+  }
+
+  undo(): void {
+    this.restoreLayer(this.layerBefore);
+    this.selection.restoreRegion(
+      this.maskBefore,
+      this.maskRect,
+      this.beforeMaskBounds,
+    );
+  }
+
+  redo(): void {
+    this.restoreLayer(this.layerAfter);
+    this.selection.restoreRegion(
+      this.maskAfter,
+      this.maskRect,
+      this.afterMaskBounds,
+    );
+  }
+
+  private restoreLayer(image: ImageData): void {
+    const layer = this.document.getLayer(this.layerId);
+    const context = layer?.canvas.getContext("2d");
+    if (!layer || !context) return;
+    context.putImageData(image, this.layerRect.x, this.layerRect.y);
+    markLayerDirty(layer);
+  }
+}
+
 class DocumentEditEntry implements HistoryEntry {
   readonly label: string;
   readonly bytes: number;
@@ -847,4 +1291,56 @@ function clamp01(value: number): number {
 function clampIndex(index: number, length: number): number {
   const last = Math.max(0, length - 1);
   return index < 0 ? 0 : index > last ? last : Math.trunc(index);
+}
+
+function unionRects(a: TransformRect, b: TransformRect): TransformRect {
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  const right = Math.max(a.x + a.w, b.x + b.w);
+  const bottom = Math.max(a.y + a.h, b.y + b.h);
+  return { x, y, w: right - x, h: bottom - y };
+}
+
+function clampRect(
+  rect: TransformRect,
+  width: number,
+  height: number,
+): Rect | null {
+  const x = Math.max(0, Math.floor(rect.x));
+  const y = Math.max(0, Math.floor(rect.y));
+  const right = Math.min(width, Math.ceil(rect.x + rect.w));
+  const bottom = Math.min(height, Math.ceil(rect.y + rect.h));
+  if (right <= x || bottom <= y) return null;
+  return { x, y, width: right - x, height: bottom - y };
+}
+
+/** Replaces the erased srcRect part of a changed-region snapshot. */
+function patchFromSnapshot(
+  target: ImageData,
+  targetRect: Rect,
+  snapshot: ImageData,
+  snapshotRect: TransformRect,
+): void {
+  const destX = snapshotRect.x - targetRect.x;
+  const destY = snapshotRect.y - targetRect.y;
+  const copyWidth = Math.min(
+    snapshot.width,
+    targetRect.width - destX,
+  );
+  const copyHeight = Math.min(
+    snapshot.height,
+    targetRect.height - destY,
+  );
+  if (copyWidth <= 0 || copyHeight <= 0) return;
+
+  const sourceRowBytes = snapshot.width * 4;
+  const copyBytes = copyWidth * 4;
+  for (let y = 0; y < copyHeight; y++) {
+    const sourceStart = y * sourceRowBytes;
+    const destStart = ((destY + y) * targetRect.width + destX) * 4;
+    target.data.set(
+      snapshot.data.subarray(sourceStart, sourceStart + copyBytes),
+      destStart,
+    );
+  }
 }

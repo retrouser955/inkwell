@@ -1,6 +1,7 @@
 import type { BrushEngine } from "./brush";
 import type { History } from "./history";
 import type { SelectTool } from "./selection/selectTool";
+import type { TransformTool } from "./selection/transform";
 import { Stabilizer } from "./stabilizer";
 import type { StabPoint } from "./stabilizer";
 import type { DocPoint, Viewport } from "./viewport";
@@ -28,6 +29,7 @@ export class ViewportInput {
   private readonly brush: BrushEngine;
   private readonly history: History;
   private readonly selectTool: SelectTool;
+  private readonly transformTool: TransformTool;
   private readonly onCursor: (
     screenX: number,
     screenY: number,
@@ -63,6 +65,7 @@ export class ViewportInput {
 
   private strokePointerId: number | null = null;
   private selectPointerId: number | null = null;
+  private transformPointerId: number | null = null;
   private spaceDown = false;
   private panPointerId: number | null = null;
   private lastPanScreenX = 0;
@@ -88,6 +91,7 @@ export class ViewportInput {
     brush: BrushEngine,
     history: History,
     selectTool: SelectTool,
+    transformTool: TransformTool,
     onCursor: (
       screenX: number,
       screenY: number,
@@ -101,6 +105,7 @@ export class ViewportInput {
     this.brush = brush;
     this.history = history;
     this.selectTool = selectTool;
+    this.transformTool = transformTool;
     this.onCursor = onCursor;
     this.onChange = onChange;
     this.onRope = onRope;
@@ -120,6 +125,7 @@ export class ViewportInput {
   destroy(): void {
     this.endStroke();
     this.cancelSelect();
+    this.cancelTransformPointer();
     this.activePenPointers.clear();
     this.onCursor(0, 0, false);
 
@@ -143,6 +149,32 @@ export class ViewportInput {
 
   private readonly onPointerDown = (event: PointerEvent) => {
     this.updateCursor(event);
+
+    if (
+      this.transformTool.isActive &&
+      (event.pointerType === "pen" || event.pointerType === "mouse")
+    ) {
+      if (event.pointerType === "pen") {
+        this.activePenPointers.add(event.pointerId);
+        this.cancelTouchPointers();
+      } else {
+        if (this.activePenPointers.size > 0) return;
+        if (event.button !== 0) return;
+      }
+
+      if (this.spaceDown) {
+        this.beginPan(event);
+        return;
+      }
+
+      if (this.transformPointerId !== null) return;
+      if (this.transformTool.begin(event.offsetX, event.offsetY)) {
+        this.transformPointerId = event.pointerId;
+        this.setPointerCapture(event.pointerId);
+      }
+      event.preventDefault();
+      return;
+    }
 
     if (
       this.selectActive &&
@@ -206,6 +238,12 @@ export class ViewportInput {
   private readonly onPointerMove = (event: PointerEvent) => {
     this.updateCursor(event);
 
+    if (event.pointerId === this.transformPointerId) {
+      this.extendTransform(event);
+      event.preventDefault();
+      return;
+    }
+
     if (event.pointerId === this.selectPointerId) {
       this.extendSelect(event);
       event.preventDefault();
@@ -266,6 +304,16 @@ export class ViewportInput {
   private readonly onPointerEnd = (event: PointerEvent) => {
     if (event.pointerType === "pen") {
       this.activePenPointers.delete(event.pointerId);
+    }
+
+    if (event.pointerId === this.transformPointerId) {
+      if (event.type === "pointerup") {
+        this.extendTransform(event);
+      }
+      this.transformTool.endDrag();
+      this.transformPointerId = null;
+      this.releasePointerCapture(event.pointerId);
+      return;
     }
 
     if (event.pointerId === this.selectPointerId) {
@@ -345,14 +393,51 @@ export class ViewportInput {
   private readonly onKeyDown = (event: KeyboardEvent) => {
     if (!this.enabled) return;
 
+    const target = event.target;
+
+    if (this.transformTool.isActive && !isEditable(target)) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        this.transformTool.cancel();
+        return;
+      }
+      if (event.key === "Enter" && !isInteractive(target)) {
+        event.preventDefault();
+        this.transformTool.commit();
+        return;
+      }
+
+      const step = event.shiftKey ? 10 : 1;
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        this.transformTool.nudge(-step, 0);
+        return;
+      }
+      if (event.key === "ArrowRight") {
+        event.preventDefault();
+        this.transformTool.nudge(step, 0);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        this.transformTool.nudge(0, -step);
+        return;
+      }
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        this.transformTool.nudge(0, step);
+        return;
+      }
+    }
+
     if (
       (event.ctrlKey || event.metaKey) &&
       !event.altKey &&
       event.key.toLowerCase() === "z" &&
-      !isEditable(event.target)
+      !isEditable(target)
     ) {
       event.preventDefault();
-      if (this.strokePointerId !== null) return;
+      if (this.strokePointerId !== null || this.transformTool.isActive) return;
 
       if (event.shiftKey) {
         this.history.redo();
@@ -362,7 +447,7 @@ export class ViewportInput {
       return;
     }
 
-    if (event.code !== "Space" || isInteractive(event.target)) return;
+    if (event.code !== "Space" || isInteractive(target)) return;
     event.preventDefault();
     this.spaceDown = true;
   };
@@ -386,6 +471,7 @@ export class ViewportInput {
       this.endStroke();
     }
     this.cancelSelect();
+    this.cancelTransformPointer();
     this.activePenPointers.clear();
 
     if (this.panPointerId !== null) {
@@ -405,12 +491,33 @@ export class ViewportInput {
   };
 
   private updateCursor(event: PointerEvent): void {
-    if (this.selectActive || event.pointerType === "touch") {
+    if (
+      this.selectActive ||
+      this.transformTool.isActive ||
+      event.pointerType === "touch"
+    ) {
       this.onCursor(0, 0, false);
       return;
     }
 
     this.onCursor(event.offsetX, event.offsetY, true);
+  }
+
+  private extendTransform(event: PointerEvent): void {
+    const coalesced = event.getCoalescedEvents?.() ?? [];
+    for (let i = 0; i < coalesced.length; i++) {
+      this.transformTool.move(coalesced[i].offsetX, coalesced[i].offsetY);
+    }
+    this.transformTool.move(event.offsetX, event.offsetY);
+  }
+
+  private cancelTransformPointer(): void {
+    if (this.transformPointerId === null) return;
+
+    const pointerId = this.transformPointerId;
+    this.transformPointerId = null;
+    this.transformTool.endDrag();
+    this.releasePointerCapture(pointerId);
   }
 
   private extendSelect(event: PointerEvent): void {

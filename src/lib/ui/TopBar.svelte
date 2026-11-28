@@ -29,12 +29,17 @@
   interface Props {
     canUndo: boolean;
     canRedo: boolean;
+    hasSelection: boolean;
     onUndo: () => void;
     onRedo: () => void;
     onNotice: (message: string) => void;
     onSelectAll: () => void;
     onDeselect: () => void;
     onInvertSelection: () => void;
+    onBeginTransform: () => void;
+    onTransformDone: () => void;
+    onTransformCancel: () => void;
+    onTransformFlip: (axis: "h" | "v") => void;
     onOpenGallery?: () => void;
     onExportPng: (background: ImageBackground) => Promise<string | null>;
     onExportJpg: (quality: number) => Promise<string | null>;
@@ -44,12 +49,17 @@
   let {
     canUndo,
     canRedo,
+    hasSelection,
     onUndo,
     onRedo,
     onNotice,
     onSelectAll,
     onDeselect,
     onInvertSelection,
+    onBeginTransform,
+    onTransformDone,
+    onTransformCancel,
+    onTransformFlip,
     onOpenGallery = () => {},
     onExportPng,
     onExportJpg,
@@ -299,6 +309,92 @@
       {/if}
     </div>
 
+    <div
+      class="transform-debug"
+      role="toolbar"
+      aria-label="Transform tools"
+      tabindex="-1"
+      onpointerup={(event) => {
+        const target = event.target;
+        const button =
+          target instanceof Element ? target.closest("button") : null;
+        button?.blur();
+      }}
+    >
+      <button
+        type="button"
+        class="chip-button select-toggle"
+        class:active={tools.tool === "transform"}
+        aria-pressed={tools.tool === "transform"}
+        title="Transform selection"
+        disabled={!hasSelection && tools.tool !== "transform"}
+        onclick={onBeginTransform}
+      >
+        Transform
+      </button>
+
+      {#if tools.tool === "transform"}
+        <div class="chip-row" aria-label="Transform options">
+          <button
+            type="button"
+            class="chip-button"
+            class:active={tools.transformUniform}
+            aria-pressed={tools.transformUniform}
+            onclick={() => {
+              tools.transformUniform = !tools.transformUniform;
+            }}
+          >
+            Uniform
+          </button>
+          <button
+            type="button"
+            class="chip-button"
+            class:active={tools.transformSnap}
+            aria-pressed={tools.transformSnap}
+            onclick={() => {
+              tools.transformSnap = !tools.transformSnap;
+            }}
+          >
+            Snap
+          </button>
+        </div>
+
+        <div class="chip-row" aria-label="Flip floating content">
+          <button
+            type="button"
+            class="chip-button"
+            onclick={() => onTransformFlip("h")}
+          >
+            Flip H
+          </button>
+          <button
+            type="button"
+            class="chip-button"
+            onclick={() => onTransformFlip("v")}
+          >
+            Flip V
+          </button>
+        </div>
+
+        <div class="chip-row">
+          <button
+            type="button"
+            class="chip-button action"
+            onclick={onTransformDone}
+          >
+            Done
+          </button>
+          <button
+            type="button"
+            class="chip-button action"
+            onclick={onTransformCancel}
+          >
+            Cancel
+          </button>
+        </div>
+      {/if}
+    </div>
+
     <div class="stab-anchor" bind:this={stabAnchorElement}>
       <button
         type="button"
@@ -511,6 +607,12 @@
     gap: 4px;
   }
 
+  .transform-debug {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
   .chip-row {
     display: flex;
     gap: 2px;
@@ -537,6 +639,15 @@
 
   .chip-button:hover {
     background-color: rgba(255, 255, 255, 0.1);
+  }
+
+  .chip-button:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  .chip-button:disabled:hover {
+    background: transparent;
   }
 
   .chip-button.active {

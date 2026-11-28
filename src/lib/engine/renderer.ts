@@ -98,19 +98,22 @@ function drawGroup(
   if (!base.visible) return;
 
   const baseHasStroke = hasStroke(document, base);
+  const floating = document.floatingSelection;
+  const baseHasFloating = floating !== null && floating.layerId === base.id;
 
   if (firstClipped >= end) {
-    if (!baseHasStroke) {
+    if (!baseHasStroke && !baseHasFloating) {
       drawContent(target, base.canvas, base.opacity, base.blend);
       return;
     }
 
-    // A solo layer with an in-progress stroke is combined on a temp copy so
-    // the stroke inherits the layer's opacity and blend mode once.
+    // A solo layer with an in-progress stroke or floating transform is
+    // combined on a temp copy so opacity and blend apply once.
     const layerContext = buffers.layerContext;
     clearCanvas(document, layerContext);
     layerContext.drawImage(base.canvas, 0, 0);
-    drawActiveStroke(document, layerContext, base);
+    if (baseHasStroke) drawActiveStroke(document, layerContext, base);
+    if (baseHasFloating) floating.drawInto(layerContext);
     drawContent(target, buffers.layer, base.opacity, base.blend);
     return;
   }
@@ -119,6 +122,7 @@ function drawGroup(
   clearCanvas(document, groupContext);
   groupContext.drawImage(base.canvas, 0, 0);
   if (baseHasStroke) drawActiveStroke(document, groupContext, base);
+  if (baseHasFloating) floating.drawInto(groupContext);
 
   const layers = document.layers;
   for (let i = firstClipped; i < end; i++) {
@@ -131,6 +135,9 @@ function drawGroup(
 
     if (hasStroke(document, layer)) {
       drawActiveStroke(document, clipContext, layer);
+    }
+    if (floating !== null && floating.layerId === layer.id) {
+      floating.drawInto(clipContext);
     }
 
     // While erasing the base, erase the clipped layers too so the preview
@@ -350,7 +357,10 @@ export class Canvas2DRenderer implements Renderer {
     const visible =
       typeof globalThis.document === "undefined" ||
       globalThis.document.visibilityState === "visible";
-    const shouldRun = visible && !this.document.selection.isEmpty();
+    const shouldRun =
+      visible &&
+      !this.document.selection.isEmpty() &&
+      this.document.floatingSelection === null;
 
     if (shouldRun) {
       if (this.antsTimer === null) {
@@ -414,7 +424,84 @@ export class Canvas2DRenderer implements Renderer {
 
     this.drawSelectionPreview(context);
     this.drawSelectionAnts(context);
+    this.drawTransformHandles(context);
     this.syncAntsTimer();
+  }
+
+  /** Screen-space transform box, eight handles, rotate handle, pivot dot. */
+  private drawTransformHandles(context: CanvasRenderingContext2D): void {
+    const floating = this.document.floatingSelection;
+    if (!floating) return;
+
+    floating.frame.update(floating, this.viewport);
+    const frame = floating.frame;
+    const dpr = this.devicePixelRatio;
+
+    context.save();
+    context.setTransform(dpr, 0, 0, dpr, 0, 0);
+    context.setLineDash([]);
+    context.lineJoin = "round";
+
+    // Oriented bounding box.
+    context.beginPath();
+    context.moveTo(frame.corners[0], frame.corners[1]);
+    for (let i = 1; i < 4; i++) {
+      context.lineTo(frame.corners[i * 2], frame.corners[i * 2 + 1]);
+    }
+    context.closePath();
+    context.lineWidth = 2;
+    context.strokeStyle = "rgba(0, 0, 0, 0.65)";
+    context.stroke();
+    context.lineWidth = 1;
+    context.strokeStyle = "rgba(255, 255, 255, 0.95)";
+    context.stroke();
+
+    const handleHalf = 7;
+    const hitSize = 14;
+    for (let i = 0; i < 8; i++) {
+      const x = frame.handles[i * 2];
+      const y = frame.handles[i * 2 + 1];
+      context.fillStyle = "rgba(255, 255, 255, 0.95)";
+      context.fillRect(
+        x - handleHalf,
+        y - handleHalf,
+        hitSize,
+        hitSize,
+      );
+      context.strokeStyle = "rgba(25, 25, 25, 0.9)";
+      context.lineWidth = 1;
+      context.strokeRect(
+        x - handleHalf,
+        y - handleHalf,
+        hitSize,
+        hitSize,
+      );
+    }
+
+    // Rotation handle.
+    context.beginPath();
+    context.moveTo(frame.topMidX, frame.topMidY);
+    context.lineTo(frame.rotateX, frame.rotateY);
+    context.lineWidth = 1;
+    context.strokeStyle = "rgba(255, 255, 255, 0.95)";
+    context.stroke();
+    context.beginPath();
+    context.arc(frame.rotateX, frame.rotateY, 6, 0, Math.PI * 2);
+    context.fillStyle = "rgba(255, 255, 255, 0.95)";
+    context.fill();
+    context.strokeStyle = "rgba(25, 25, 25, 0.9)";
+    context.stroke();
+
+    // Center pivot.
+    context.beginPath();
+    context.arc(frame.centerX, frame.centerY, 3.5, 0, Math.PI * 2);
+    context.fillStyle = "rgba(20, 20, 20, 0.9)";
+    context.fill();
+    context.strokeStyle = "rgba(255, 255, 255, 0.95)";
+    context.lineWidth = 1;
+    context.stroke();
+
+    context.restore();
   }
 
   /**
@@ -487,6 +574,7 @@ export class Canvas2DRenderer implements Renderer {
   private drawSelectionAnts(context: CanvasRenderingContext2D): void {
     const selection = this.document.selection;
     if (selection.isEmpty()) return;
+    if (this.document.floatingSelection !== null) return;
 
     const loops = this.ensureAntsLoops();
     if (loops.length === 0) return;
@@ -668,6 +756,7 @@ export class Canvas2DRenderer implements Renderer {
       hash = hashNumber(hash, BLEND_MODES.indexOf(layer.blend));
     }
 
+    hash = hashNumber(hash, this.document.transformVersion);
     return hashString(hash, this.document.activeLayerId);
   }
 }

@@ -504,6 +504,29 @@ export class Selection {
     return this.outline;
   }
 
+  /**
+   * Replaces the whole mask from another document-sized canvas, bumps the
+   * version, and updates bounds. Used by transform commit, which pushes the
+   * combined layer/mask history entry itself.
+   */
+  replaceMask(
+    source: OffscreenCanvas,
+    bounds?: SelectionBounds | null,
+  ): void {
+    const context = this.maskContext;
+    context.save();
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.globalAlpha = 1;
+    context.globalCompositeOperation = "source-over";
+    context.filter = "none";
+    context.clearRect(0, 0, this.width, this.height);
+    context.drawImage(source, 0, 0);
+    context.restore();
+
+    this.bounds = bounds !== undefined ? bounds : scanMaskBounds(source);
+    this.notify();
+  }
+
   /** Restores one history region. Internal to SelectionEntry. */
   restoreRegion(
     image: ImageData,
@@ -952,6 +975,16 @@ function unionBounds(
   const right = Math.max(a.x + a.w, b.x + b.w);
   const bottom = Math.max(a.y + a.h, b.y + b.h);
   return { x, y, w: right - x, h: bottom - y };
+}
+
+/** Bounds of alpha > 0 in a document-sized mask canvas. */
+export function scanMaskBounds(
+  canvas: OffscreenCanvas,
+): SelectionBounds | null {
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+  const image = context.getImageData(0, 0, canvas.width, canvas.height);
+  return boundsFromImage(image, 0, 0);
 }
 
 function boundsFromImage(

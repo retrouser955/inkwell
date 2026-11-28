@@ -96,6 +96,10 @@ Android tablets.
   overlay and marching-ants outline. Brush, eraser, smudge, and blur are clipped
   to the mask in both the live preview and the committed pixels, and stroke
   history rectangles are intersected with the selection bounds.
+- Floating-selection transforms: lift masked pixels, move/scale/rotate from
+  eight handles plus a rotate handle, flip H/V, nudge with arrow keys, and
+  commit or cancel. Commit updates the layer and selection mask in one undoable
+  step; cancel restores the layer exactly.
 
 ## Requirements
 
@@ -687,3 +691,38 @@ lockfile integrity command.
   Wand shape buttons, Rep/Add/Sub/Int mode buttons, and Deselect/All/Invert
   actions while the select tool is active. The canvas switches to a crosshair
   and the brush-size cursor is hidden.
+- `src/lib/engine/selection/transform.ts` holds `FloatingSelection`: a canvas
+  cropped to the selection bounds, its source rect, an affine matrix mapping
+  cropped-canvas coordinates to document coordinates, the source layer id, and
+  the pre-lift layer snapshot for cancel. Begin copies the masked layer pixels,
+  then erases them with `destination-out`.
+- The renderer draws the floating canvas inside its layer's part of the
+  composite (after the layer canvas and any stroke, before layer opacity/blend
+  and clipping), so the transform preview respects blending, clipping, and
+  opacity. Smoothing is `high`, except a pure integer translation uses nearest
+  neighbor.
+- `TransformFrame` computes the oriented box, eight handle positions, the
+  rotate handle, and the pivot in screen space. Handles draw as 14 px squares
+  with 44 px square hit areas; the rotate handle sits 40 px outward from the
+  top edge along its normal.
+- `TransformTool` handles move, corner/edge scale, rotation, flips, and arrow
+  nudges. Each drag recomputes the matrix from the drag-start matrix and the
+  current pointer, so updates allocate nothing and never push history. Corner
+  scaling is uniform by default; Snap rounds rotation deltas to 15-degree
+  steps. Arrow keys move 1 document pixel, or 10 with Shift.
+- Commit draws the floating canvas through the matrix (with `source-atop` on
+  alpha-locked layers), rebuilds the mask from the cropped old mask through the
+  same matrix, rescans its bounds, and pushes one entry containing layer and
+  mask before/after images over the union of the old and new regions. Cancel
+  uses the stored snapshot and pushes nothing.
+- Undo and redo are ignored while a transform is floating. Layer operations,
+  selection mutations, tool changes, and opening a project commit the floating
+  transform first. Tool-driven commits switch back to the previous tool; manual
+  Done/Cancel return to the tool that started the transform.
+- Autosave is paused while a transform is active: document changes mark the
+  project dirty but do not schedule a save. A manual or forced save commits the
+  transform first and then saves. The commit's final change schedules the next
+  autosave.
+- The top bar shows a Transform button (disabled without a selection) and,
+  while transforming, Uniform, Snap, Flip H, Flip V, Done, and Cancel chips.
+  Selecting any other tool auto-commits through the tool-change effect.

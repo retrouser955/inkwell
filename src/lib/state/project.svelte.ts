@@ -127,6 +127,14 @@ export class ProjectState {
       return false;
     }
 
+    if (document.floatingSelection) {
+      document.commitTransform();
+      if (this.timer !== null) {
+        clearTimeout(this.timer);
+        this.timer = null;
+      }
+    }
+
     if (!this.dirty) return true;
 
     const session = this.session;
@@ -221,6 +229,17 @@ export class ProjectState {
   private handleDocumentChange(): void {
     this.changeVersion++;
     this.dirty = true;
+
+    // Never autosave the intermediate lifted state. A manual save commits
+    // first; the commit's final change schedules the next autosave.
+    if (this.document?.floatingSelection) {
+      if (this.timer !== null) {
+        clearTimeout(this.timer);
+        this.timer = null;
+      }
+      return;
+    }
+
     this.scheduleAutoSave();
   }
 

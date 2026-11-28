@@ -52,7 +52,13 @@ export class History {
   }
 
   undo(): boolean {
-    if (this.document.strokeActive || this.index === 0) return false;
+    if (
+      this.document.strokeActive ||
+      this.document.floatingSelection !== null ||
+      this.index === 0
+    ) {
+      return false;
+    }
 
     this.entries[this.index - 1].undo();
     this.index--;
@@ -64,6 +70,7 @@ export class History {
   redo(): boolean {
     if (
       this.document.strokeActive ||
+      this.document.floatingSelection !== null ||
       this.index >= this.entries.length
     ) {
       return false;

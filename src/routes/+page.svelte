@@ -11,6 +11,7 @@
   import { saveToBytes } from "$lib/engine/project/serialize";
   import { Canvas2DRenderer } from "$lib/engine/renderer";
   import { SelectTool } from "$lib/engine/selection/selectTool";
+  import { TransformTool } from "$lib/engine/selection/transform";
   import { Viewport } from "$lib/engine/viewport";
   import { tools } from "$lib/state/tools.svelte";
   import { layers } from "$lib/state/layers.svelte";
@@ -30,7 +31,9 @@
   let history = $state<History | null>(null);
   let canUndo = $state(false);
   let canRedo = $state(false);
+  let hasSelection = $state(false);
   let viewportZoom = $state(1);
+  let toolBeforeTransform: "brush" | "eraser" | "select" = "brush";
   let toastMessage = $state("");
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let galleryOpen = $state(true);
@@ -45,9 +48,12 @@
     resizeObserver: ResizeObserver;
     applySize: () => void;
     unsubscribeChange: () => void;
+    unsubscribeNotice: () => void;
+    unsubscribeTransform: () => void;
     input: ViewportInput;
     renderer: Canvas2DRenderer;
     selectTool: SelectTool;
+    transformTool: TransformTool;
   }
 
   let workspace: Workspace | null = null;
@@ -137,6 +143,8 @@
     current.resizeObserver.disconnect();
     window.removeEventListener("resize", current.applySize);
     current.unsubscribeChange();
+    current.unsubscribeNotice();
+    current.unsubscribeTransform();
     current.input.destroy();
     current.renderer.destroy();
 
@@ -147,6 +155,7 @@
     history = null;
     canUndo = false;
     canRedo = false;
+    hasSelection = false;
     cursor.visible = false;
 
     // Release layer canvases, history snapshots, and document-sized buffers
@@ -159,6 +168,9 @@
     inkDocument: Document,
     meta: ProjectMeta | null,
   ) => {
+    if (workspace?.document.floatingSelection) {
+      workspace.document.commitTransform();
+    }
     closeWorkspace();
 
     untrack(() => layers.attach(inkDocument));
@@ -166,6 +178,13 @@
     const renderer = new Canvas2DRenderer(canvas, inkDocument, viewport);
     const unsubscribeChange = inkDocument.onChange(() => {
       renderer.markDirty();
+      hasSelection = !inkDocument.selection.isEmpty();
+    });
+    const unsubscribeNotice = inkDocument.onNotice(showToast);
+    const unsubscribeTransform = inkDocument.onTransformChange((active) => {
+      if (!active && tools.tool === "transform") {
+        tools.setTool(toolBeforeTransform);
+      }
     });
 
     const historyManager = new History(inkDocument, () => {
@@ -182,6 +201,12 @@
     selectTool.contiguous = untrack(() => tools.wandContiguous);
     selectTool.sample = untrack(() => tools.wandSample);
 
+    const transformTool = new TransformTool(inkDocument, viewport, () => {
+      renderer.markDirty();
+    });
+    transformTool.uniform = untrack(() => tools.transformUniform);
+    transformTool.snap = untrack(() => tools.transformSnap);
+
     const brush = new BrushEngine(
       inkDocument,
       untrack(() => getBrushPreset(tools.activeBrushId)),
@@ -196,6 +221,7 @@
       brush,
       historyManager,
       selectTool,
+      transformTool,
       handleCursor,
       () => {
         renderer.markDirty();
@@ -205,6 +231,7 @@
     );
     input.enabled = !untrack(() => galleryOpen);
     input.selectActive = untrack(() => tools.tool === "select");
+    hasSelection = !inkDocument.selection.isEmpty();
 
     untrack(() => {
       if (meta) project.attachLoaded(inkDocument, meta);
@@ -253,9 +280,12 @@
       resizeObserver,
       applySize,
       unsubscribeChange,
+      unsubscribeNotice,
+      unsubscribeTransform,
       input,
       renderer,
       selectTool,
+      transformTool,
     };
   };
 
@@ -327,6 +357,7 @@
   const exportProjectFile = async (): Promise<string | null> => {
     const inkDocument = workspace?.document;
     if (!inkDocument) throw new Error("No document is open.");
+    if (inkDocument.floatingSelection) inkDocument.commitTransform();
 
     const bytes = await saveToBytes(inkDocument, {
       id: project.currentId,
@@ -388,6 +419,36 @@
 
   const invertSelection = () => {
     workspace?.document.invertSelection();
+  };
+
+  const startTransform = () => {
+    const doc = workspace?.document;
+    if (!doc || doc.floatingSelection) return;
+
+    let previous: "brush" | "eraser" | "select" = "select";
+    if (
+      tools.tool === "brush" ||
+      tools.tool === "eraser" ||
+      tools.tool === "select"
+    ) {
+      previous = tools.tool;
+    }
+
+    if (!doc.beginTransform()) return;
+    toolBeforeTransform = previous;
+    tools.setTool("transform");
+  };
+
+  const commitTransform = () => {
+    workspace?.transformTool.commit();
+  };
+
+  const cancelTransform = () => {
+    workspace?.transformTool.cancel();
+  };
+
+  const flipTransform = (axis: "h" | "v") => {
+    workspace?.transformTool.flip(axis);
   };
 
   const addLayerShortcut = () => {
@@ -592,6 +653,16 @@
     current.selectTool.tolerance = tools.wandTolerance;
     current.selectTool.contiguous = tools.wandContiguous;
     current.selectTool.sample = tools.wandSample;
+    current.transformTool.uniform = tools.transformUniform;
+    current.transformTool.snap = tools.transformSnap;
+  });
+
+  $effect(() => {
+    const tool = tools.tool;
+    const doc = workspace?.document;
+    if (!doc || !doc.floatingSelection) return;
+    if (tool === "transform") return;
+    doc.commitTransform();
   });
 
   $effect(() => {
@@ -615,6 +686,7 @@
   <canvas
     class="canvas"
     class:select-tool={tools.tool === "select"}
+    class:transform-tool={tools.tool === "transform"}
     bind:this={canvasElement}
   ></canvas>
   <canvas
@@ -627,12 +699,17 @@
     <TopBar
       {canUndo}
       {canRedo}
+      {hasSelection}
       onUndo={undo}
       onRedo={redo}
       onNotice={showToast}
       onSelectAll={selectAll}
       onDeselect={deselectSelection}
       onInvertSelection={invertSelection}
+      onBeginTransform={startTransform}
+      onTransformDone={commitTransform}
+      onTransformCancel={cancelTransform}
+      onTransformFlip={flipTransform}
       onOpenGallery={() => {
         galleryOpen = true;
       }}
@@ -683,6 +760,10 @@
 
   .canvas.select-tool {
     cursor: crosshair;
+  }
+
+  .canvas.transform-tool {
+    cursor: default;
   }
 
   .rope-overlay {

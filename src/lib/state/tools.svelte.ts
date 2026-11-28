@@ -64,7 +64,7 @@ function parseSettings(value: unknown): StabilizerSettings | null {
 const defaultBrush = getBrushPreset(DEFAULT_BRUSH_ID);
 
 export class ToolState {
-  tool = $state<BrushMode | "select">("brush");
+  tool = $state<BrushMode | "select" | "transform">("brush");
   color = $state("#1a1a1a");
   activeBrushId = $state(DEFAULT_BRUSH_ID);
   size = $state(defaultBrush.size.default);
@@ -74,6 +74,8 @@ export class ToolState {
   wandTolerance = $state(32);
   wandContiguous = $state(true);
   wandSample = $state<WandSample>("layer");
+  transformUniform = $state(true);
+  transformSnap = $state(false);
   /** Non-null once the user edits the active brush's stabilization. */
   stabilizationOverride = $state<StabilizerSettings | null>(null);
   showRope = $state(true);
@@ -118,10 +120,10 @@ export class ToolState {
     this.persist();
   }
 
-  selectTool(tool: BrushMode | "select"): void {
+  selectTool(tool: BrushMode | "select" | "transform"): void {
     if (this.tool === tool) return;
 
-    if (tool === "select") {
+    if (tool === "select" || tool === "transform") {
       this.tool = tool;
       return;
     }
@@ -138,6 +140,11 @@ export class ToolState {
     this.opacity = preset.opacity.default;
     this.stabilizationOverride = null;
     this.persist();
+  }
+
+  /** Changes only the active tool, preserving brush size/opacity. */
+  setTool(tool: BrushMode | "select" | "transform"): void {
+    this.tool = tool;
   }
 
   setStabilization(patch: Partial<StabilizerSettings>): void {
