@@ -1,7 +1,7 @@
 # Inkwell
 
 A Procreate-style raster drawing app for artists, built with Tauri 2, Svelte 5,
-TypeScript, and Vite. Target platforms are Windows desktop with a pen tablet and
+TypeScript, and Vite. Target platforms are Windows, Mac, Linux desktop with a pen tablet and
 Android tablets.
 
 ## What's implemented
