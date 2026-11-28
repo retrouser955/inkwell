@@ -24,6 +24,7 @@
   import TopBar from "$lib/ui/TopBar.svelte";
 
   let canvasElement = $state<HTMLCanvasElement | null>(null);
+  let ropeCanvas = $state<HTMLCanvasElement | null>(null);
   let brushEngine = $state<BrushEngine | null>(null);
   let history = $state<History | null>(null);
   let canUndo = $state(false);
@@ -48,6 +49,57 @@
   }
 
   let workspace: Workspace | null = null;
+
+  /** Sizes the rope overlay to the viewport in device pixels. */
+  const resizeRopeOverlay = () => {
+    const overlay = ropeCanvas;
+    if (!overlay) return;
+
+    const bounds = overlay.getBoundingClientRect();
+    const cssWidth = Math.max(1, bounds.width || window.innerWidth);
+    const cssHeight = Math.max(1, bounds.height || window.innerHeight);
+    const dpr = window.devicePixelRatio || 1;
+
+    overlay.width = Math.max(1, Math.round(cssWidth * dpr));
+    overlay.height = Math.max(1, Math.round(cssHeight * dpr));
+    drawRope();
+  };
+
+  /** Rope guide while a rope stroke is active; never touches the document. */
+  const drawRope = () => {
+    const overlay = ropeCanvas;
+    if (!overlay) return;
+
+    const context = overlay.getContext("2d");
+    if (!context) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.clearRect(0, 0, overlay.width, overlay.height);
+
+    const input = workspace?.input;
+    if (!tools.showRope || !input || !input.ropeActive) return;
+
+    context.setTransform(dpr, 0, 0, dpr, 0, 0);
+    context.strokeStyle = "rgba(120, 200, 255, 0.6)";
+    context.fillStyle = "rgba(120, 200, 255, 0.6)";
+    context.lineWidth = 1;
+
+    context.beginPath();
+    context.moveTo(input.ropeBrushScreenX, input.ropeBrushScreenY);
+    context.lineTo(input.ropePenScreenX, input.ropePenScreenY);
+    context.stroke();
+
+    context.beginPath();
+    context.arc(
+      input.ropePenScreenX,
+      input.ropePenScreenY,
+      3,
+      0,
+      Math.PI * 2,
+    );
+    context.fill();
+  };
 
   const showToast = (message: string) => {
     toastMessage = message;
@@ -137,6 +189,7 @@
         renderer.markDirty();
         viewportZoom = viewport.zoom;
       },
+      drawRope,
     );
     input.enabled = !untrack(() => galleryOpen);
 
@@ -160,6 +213,7 @@
         screenHeight,
         window.devicePixelRatio || 1,
       );
+      resizeRopeOverlay();
 
       if (!hasFitted && screenWidth > 1 && screenHeight > 1) {
         viewport.fit(
@@ -361,6 +415,20 @@
 
       if (galleryOpen) return;
 
+      if (
+        event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        (event.key === "[" || event.key === "]") &&
+        !isEditable(target)
+      ) {
+        event.preventDefault();
+        tools.adjustStabilizationAmount(
+          event.key === "]" ? 0.05 : -0.05,
+        );
+        return;
+      }
+
       if (event.key === "Delete") {
         if (event.ctrlKey || event.metaKey || event.altKey) return;
         if (target !== document.body && target !== document.documentElement) {
@@ -470,14 +538,23 @@
       engine.opacity = tools.opacity;
       engine.color = tools.color;
       engine.mode = tools.tool;
-      engine.stabilization.mode = tools.stabilizationMode;
-      engine.stabilization.amount = tools.stabilizationAmount;
+
+      const stabilization = tools.stabilization;
+      engine.stabilization.mode = stabilization.mode;
+      engine.stabilization.amount = stabilization.amount;
+      engine.stabilization.catchUp = stabilization.catchUp;
     }
   });
 
   $effect(() => {
     const current = workspace;
     if (current) current.input.enabled = !galleryOpen;
+  });
+
+  $effect(() => {
+    // Redraw (or clear) the rope guide when the toggle changes.
+    tools.showRope;
+    drawRope();
   });
 
   function isEditable(target: EventTarget | null): boolean {
@@ -493,6 +570,11 @@
 
 <main class="workspace">
   <canvas class="canvas" bind:this={canvasElement}></canvas>
+  <canvas
+    class="rope-overlay"
+    bind:this={ropeCanvas}
+    aria-hidden="true"
+  ></canvas>
 
   <div class="ui-layer">
     <TopBar
@@ -547,6 +629,15 @@
     height: 100%;
     touch-action: none;
     cursor: none;
+  }
+
+  .rope-overlay {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
   }
 
   .ui-layer {

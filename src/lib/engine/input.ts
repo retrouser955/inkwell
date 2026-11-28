@@ -32,6 +32,7 @@ export class ViewportInput {
     visible: boolean,
   ) => void;
   private readonly onChange: () => void;
+  private readonly onRope: () => void;
 
   private readonly pointers = new Map<number, PointerState>();
   private readonly activePenPointers = new Set<number>();
@@ -48,6 +49,13 @@ export class ViewportInput {
 
   /** False while a modal screen (the gallery) owns the keyboard. */
   enabled = true;
+
+  /** Rope visual state, read by the UI overlay while a rope stroke is active. */
+  ropeActive = false;
+  ropeBrushScreenX = 0;
+  ropeBrushScreenY = 0;
+  ropePenScreenX = 0;
+  ropePenScreenY = 0;
 
   private strokePointerId: number | null = null;
   private spaceDown = false;
@@ -80,6 +88,7 @@ export class ViewportInput {
       visible: boolean,
     ) => void,
     onChange: () => void,
+    onRope: () => void,
   ) {
     this.canvas = canvas;
     this.viewport = viewport;
@@ -87,6 +96,7 @@ export class ViewportInput {
     this.history = history;
     this.onCursor = onCursor;
     this.onChange = onChange;
+    this.onRope = onRope;
 
     canvas.addEventListener("pointerdown", this.onPointerDown);
     canvas.addEventListener("pointermove", this.onPointerMove);
@@ -372,6 +382,14 @@ export class ViewportInput {
     this.stabilizer.configure(this.brush.stabilization);
     this.stabilizer.begin(this.scratchStabPoint);
 
+    this.ropeActive =
+      this.brush.stabilization.mode === "rope" &&
+      this.brush.stabilization.amount > 0;
+    this.ropeBrushScreenX = event.offsetX;
+    this.ropeBrushScreenY = event.offsetY;
+    this.ropePenScreenX = event.offsetX;
+    this.ropePenScreenY = event.offsetY;
+
     this.strokePointerId = event.pointerId;
     this.setPointerCapture(event.pointerId);
   }
@@ -384,6 +402,8 @@ export class ViewportInput {
       this.extendStrokePoint(coalesced[i], isPen);
     }
     this.extendStrokePoint(event, isPen, lift);
+
+    if (this.ropeActive) this.onRope();
   }
 
   private extendStrokePoint(
@@ -399,6 +419,9 @@ export class ViewportInput {
   private flushStabilizer(): void {
     for (let i = 0; i < this.stabilizer.outCount; i++) {
       const point = this.stabilizer.out[i];
+      this.ropeBrushScreenX = point.x;
+      this.ropeBrushScreenY = point.y;
+
       const docPoint = this.viewport.screenToDoc(
         point.x,
         point.y,
@@ -430,6 +453,9 @@ export class ViewportInput {
       point.tiltY = isPen ? event.tiltY : 0;
     }
     point.t = event.timeStamp;
+
+    this.ropePenScreenX = point.x;
+    this.ropePenScreenY = point.y;
   }
 
   private endStroke(): void {
@@ -439,6 +465,8 @@ export class ViewportInput {
     this.strokePointerId = null;
     this.stabilizer.end();
     this.flushStabilizer();
+    this.ropeActive = false;
+    this.onRope();
     this.brush.end();
     this.releasePointerCapture(pointerId);
   }

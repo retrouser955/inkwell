@@ -7,6 +7,8 @@
   import ColorPicker from "./ColorPicker.svelte";
   import ExportMenu from "./ExportMenu.svelte";
   import LayersPanel from "./LayersPanel.svelte";
+  import StabilizationPopover from "./StabilizationPopover.svelte";
+  import type { StabilizerMode } from "$lib/engine/stabilizer";
 
   interface Props {
     canUndo: boolean;
@@ -36,17 +38,41 @@
     project.saving ? "Saving..." : project.dirty ? "Unsaved" : "Saved",
   );
 
+  const MODE_LABELS: Record<StabilizerMode, string> = {
+    off: "Off",
+    smooth: "Smooth",
+    average: "Average",
+    rope: "Rope",
+  };
+
+  const stabilization = $derived(tools.stabilization);
+  const stabilizationPercent = $derived(
+    Math.round(stabilization.amount * 100),
+  );
+  const stabilizationTitle = $derived(
+    `Stabilization: ${MODE_LABELS[stabilization.mode]} ${stabilizationPercent}%`,
+  );
+
   let colorOpen = $state(false);
   let brushOpen = $state(false);
   let layersOpen = $state(false);
+  let stabilizationOpen = $state(false);
   let barElement = $state<HTMLElement | null>(null);
+  let stabAnchorElement = $state<HTMLDivElement | null>(null);
 
   function flipCanvas(axis: "h" | "v"): void {
     if (layers.flipDocument(axis)) onNotice("Canvas flipped");
   }
 
   $effect(() => {
-    if (!colorOpen && !brushOpen && !layersOpen) return;
+    if (
+      !colorOpen &&
+      !brushOpen &&
+      !layersOpen &&
+      !stabilizationOpen
+    ) {
+      return;
+    }
 
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target;
@@ -60,6 +86,7 @@
       colorOpen = false;
       brushOpen = false;
       layersOpen = false;
+      stabilizationOpen = false;
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
@@ -67,6 +94,7 @@
       colorOpen = false;
       brushOpen = false;
       layersOpen = false;
+      stabilizationOpen = false;
     };
 
     window.addEventListener("pointerdown", onPointerDown, true);
@@ -74,6 +102,27 @@
     return () => {
       window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown);
+    };
+  });
+
+  $effect(() => {
+    if (!stabilizationOpen) return;
+
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (
+        stabAnchorElement &&
+        target instanceof Node &&
+        stabAnchorElement.contains(target)
+      ) {
+        return;
+      }
+      stabilizationOpen = false;
+    };
+
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
     };
   });
 </script>
@@ -94,6 +143,7 @@
           }
           colorOpen = false;
           layersOpen = false;
+          stabilizationOpen = false;
           brushOpen = !brushOpen;
         }}
       >
@@ -126,6 +176,7 @@
         brushOpen = false;
         colorOpen = false;
         layersOpen = false;
+        stabilizationOpen = false;
       }}
     >
       <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -133,6 +184,33 @@
         <path d="M11.5 8.5l6 6"></path>
       </svg>
     </button>
+
+    <div class="stab-anchor" bind:this={stabAnchorElement}>
+      <button
+        type="button"
+        class="icon-button stab-button"
+        aria-label="Stabilization"
+        aria-expanded={stabilizationOpen}
+        title={stabilizationTitle}
+        onclick={() => {
+          brushOpen = false;
+          colorOpen = false;
+          layersOpen = false;
+          stabilizationOpen = !stabilizationOpen;
+        }}
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M3 12C5 7 7 7 9 12S13 17 15 12S19 7 21 12"></path>
+        </svg>
+        <span class="stab-percent">{stabilizationPercent}%</span>
+      </button>
+
+      {#if stabilizationOpen}
+        <div class="stab-popover">
+          <StabilizationPopover />
+        </div>
+      {/if}
+    </div>
   </div>
 
   <div class="spacer"></div>
@@ -246,6 +324,7 @@
       onclick={() => {
         brushOpen = false;
         layersOpen = false;
+        stabilizationOpen = false;
         colorOpen = !colorOpen;
       }}
     >
@@ -271,6 +350,7 @@
     onclick={() => {
       brushOpen = false;
       colorOpen = false;
+      stabilizationOpen = false;
       layersOpen = !layersOpen;
     }}
   >
@@ -417,6 +497,38 @@
 
   .brush-anchor {
     position: relative;
+  }
+
+  .stab-anchor {
+    position: relative;
+  }
+
+  .stab-button {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    width: auto;
+    min-width: 56px;
+    padding: 0 8px;
+  }
+
+  .stab-button svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  .stab-percent {
+    color: rgba(255, 255, 255, 0.7);
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .stab-popover {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 0;
+    z-index: 4;
+    pointer-events: auto;
   }
 
   .brush-popover {

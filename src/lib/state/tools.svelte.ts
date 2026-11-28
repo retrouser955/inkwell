@@ -5,13 +5,55 @@ import {
   getBrushPreset,
 } from "$lib/engine/brushes/presets";
 import type { BrushCategory } from "$lib/engine/brushes/types";
-import type { StabilizerMode } from "$lib/engine/stabilizer";
+import type {
+  StabilizerMode,
+  StabilizerSettings,
+} from "$lib/engine/stabilizer";
+
+const STORAGE_KEY = "inkwell.stabilization";
+
+interface StoredStabilization {
+  override: StabilizerSettings | null;
+  showRope: boolean;
+}
 
 function firstPresetId(category: BrushCategory): string {
   for (const preset of BRUSH_PRESETS) {
     if (preset.category === category) return preset.id;
   }
   return DEFAULT_BRUSH_ID;
+}
+
+function isMode(value: unknown): value is StabilizerMode {
+  return (
+    value === "off" ||
+    value === "smooth" ||
+    value === "average" ||
+    value === "rope"
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function clamp01(value: number): number {
+  return value < 0 ? 0 : value > 1 ? 1 : value;
+}
+
+function parseSettings(value: unknown): StabilizerSettings | null {
+  if (!isRecord(value)) return null;
+  if (!isMode(value.mode)) return null;
+  if (typeof value.amount !== "number" || !Number.isFinite(value.amount)) {
+    return null;
+  }
+  if (typeof value.catchUp !== "boolean") return null;
+
+  return {
+    mode: value.mode,
+    amount: clamp01(value.amount),
+    catchUp: value.catchUp,
+  };
 }
 
 const defaultBrush = getBrushPreset(DEFAULT_BRUSH_ID);
@@ -22,10 +64,9 @@ export class ToolState {
   activeBrushId = $state(DEFAULT_BRUSH_ID);
   size = $state(defaultBrush.size.default);
   opacity = $state(defaultBrush.opacity.default);
-  stabilizationMode = $state<StabilizerMode>(
-    defaultBrush.stabilization.mode,
-  );
-  stabilizationAmount = $state(defaultBrush.stabilization.amount);
+  /** Non-null once the user edits the active brush's stabilization. */
+  stabilizationOverride = $state<StabilizerSettings | null>(null);
+  showRope = $state(true);
   lastBrushByCategory = $state<Record<BrushCategory, string>>({
     pen: firstPresetId("pen"),
     pencil: firstPresetId("pencil"),
@@ -36,6 +77,18 @@ export class ToolState {
 
   private lastNonEraserId = DEFAULT_BRUSH_ID;
 
+  constructor() {
+    this.restore();
+  }
+
+  /** Override when set, otherwise the active brush preset's own settings. */
+  get stabilization(): StabilizerSettings {
+    return (
+      this.stabilizationOverride ??
+      getBrushPreset(this.activeBrushId).stabilization
+    );
+  }
+
   selectBrush(id: string): void {
     const preset = getBrushPreset(id);
 
@@ -43,8 +96,7 @@ export class ToolState {
     this.lastBrushByCategory[preset.category] = preset.id;
     this.size = preset.size.default;
     this.opacity = preset.opacity.default;
-    this.stabilizationMode = preset.stabilization.mode;
-    this.stabilizationAmount = preset.stabilization.amount;
+    this.stabilizationOverride = null;
 
     if (preset.category === "eraser") {
       this.tool = "eraser";
@@ -52,6 +104,8 @@ export class ToolState {
       this.lastNonEraserId = preset.id;
       this.tool = "brush";
     }
+
+    this.persist();
   }
 
   selectTool(tool: BrushMode): void {
@@ -67,8 +121,77 @@ export class ToolState {
     this.activeBrushId = preset.id;
     this.size = preset.size.default;
     this.opacity = preset.opacity.default;
-    this.stabilizationMode = preset.stabilization.mode;
-    this.stabilizationAmount = preset.stabilization.amount;
+    this.stabilizationOverride = null;
+    this.persist();
+  }
+
+  setStabilization(patch: Partial<StabilizerSettings>): void {
+    const current = this.stabilization;
+    this.stabilizationOverride = {
+      mode: patch.mode ?? current.mode,
+      amount:
+        patch.amount !== undefined && Number.isFinite(patch.amount)
+          ? clamp01(patch.amount)
+          : current.amount,
+      catchUp: patch.catchUp ?? current.catchUp,
+    };
+    this.persist();
+  }
+
+  adjustStabilizationAmount(delta: number): void {
+    if (!Number.isFinite(delta)) return;
+    this.setStabilization({ amount: this.stabilization.amount + delta });
+  }
+
+  resetStabilization(): void {
+    this.stabilizationOverride = null;
+    this.persist();
+  }
+
+  setShowRope(showRope: boolean): void {
+    this.showRope = showRope;
+    this.persist();
+  }
+
+  private restore(): void {
+    if (typeof localStorage === "undefined") return;
+
+    try {
+      const text = localStorage.getItem(STORAGE_KEY);
+      if (!text) return;
+
+      const parsed: unknown = JSON.parse(text);
+      if (!isRecord(parsed)) return;
+
+      if (typeof parsed.showRope === "boolean") {
+        this.showRope = parsed.showRope;
+      }
+      const override = parseSettings(parsed.override);
+      if (override) this.stabilizationOverride = override;
+    } catch {
+      // Ignore missing, blocked, or malformed storage.
+    }
+  }
+
+  private persist(): void {
+    if (typeof localStorage === "undefined") return;
+
+    try {
+      const override = this.stabilizationOverride;
+      const value: StoredStabilization = {
+        override: override
+          ? {
+              mode: override.mode,
+              amount: override.amount,
+              catchUp: override.catchUp,
+            }
+          : null,
+        showRope: this.showRope,
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(value));
+    } catch {
+      // Storage may be full or blocked; the session still works.
+    }
   }
 }
 

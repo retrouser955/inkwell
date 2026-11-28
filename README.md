@@ -73,8 +73,16 @@ Android tablets.
 - Pen and mouse input routed through a screen-space stroke stabilizer with off,
   smooth, average, and rope modes, per-preset settings, light pressure/tilt
   smoothing, midpoint curve rounding, and pointer-up catch-up.
-- Temporary debug controls for the stabilizer: a "Stab" amount slider and a mode
-  dropdown next to the size and opacity sliders.
+- A stabilization popover in the top bar, opened from a wave icon that shows the
+  current amount: mode segments (Off, Smooth, Average, Rope), a 0-100% amount
+  slider with a 44 px hit target, a catch-up toggle, a show-rope toggle, and
+  "Reset to brush default".
+- A rope guide overlay while drawing in rope mode: a 1 px, 60% opacity line from
+  the stabilized brush position to the pen, plus a dot at the pen. It lives on a
+  separate overlay canvas and never touches the document or history.
+- Per-preset stabilization defaults, a per-tool override, and persistence of the
+  override and show-rope setting in localStorage. Alt+[ and Alt+] change the
+  amount by 5%.
 - A dev-only stabilizer self-test that feeds a noisy 240 Hz circle through every
   mode at four amounts and checks jitter reduction, catch-up accuracy, buffer
   reuse, and duplicate/NaN handling, plus an integration check that a stabilized
@@ -537,8 +545,40 @@ lockfile integrity command.
 - There is no straight-line/Shift drawing feature in the app, so no bypass path
   exists yet. Any future line tool should skip the stabilizer and feed the brush
   directly.
-- The "Stab" slider and mode dropdown are temporary debug controls, not saved
-  settings. Selecting a preset resets them to that preset's defaults.
+- The "Stab" slider and mode dropdown from the first wiring pass were replaced
+  by `StabilizationPopover.svelte`. It closes on Escape, on a pointerdown outside
+  its anchor, and when another top-bar control is used.
+- `ToolState.stabilizationOverride` is `null` until the user edits the active
+  brush's settings. `ToolState.stabilization` returns the override when present,
+  otherwise the active preset's `stabilization`. `selectBrush` and `selectTool`
+  clear the override.
+- The override and `showRope` are stored together under the single localStorage
+  key `inkwell.stabilization` as `{ override, showRope }`. Stored values are
+  validated on load and malformed entries are ignored; `showRope` defaults to
+  true and the amount is clamped to 0..1. The ToolState constructor restores it,
+  so no Svelte effect is needed for the initial load.
+- Settings changes persist immediately, including each step of an amount drag.
+  The payload is tiny and this keeps the restore path simple.
+- The popover writes through `setStabilization(patch)`, which snapshots the
+  current effective settings into a new override object. Reset drops the
+  override so the preset applies again. The reset button is disabled while the
+  preset is already in effect.
+- Alt+[ and Alt+] adjust by 5% through `adjustStabilizationAmount`, which also
+  creates an override. They are ignored while the gallery is open or focus is in
+  an editable field.
+- Preset defaults: Dip Pen and Technical Pen use rope 0.4 with catch-up; Felt-tip
+  uses average 0.4; the pencil category and Charcoal use smooth 0.15; Airbrush,
+  Soft Brush, and Splatter use off; Smudge, Soft Smudge, Blur, the erasers,
+  Marker, Flat Brush, Fan Brush, and Oil Brush use smooth 0.2.
+- The rope guide is a full-window `<canvas>` above the drawing canvas and below
+  the UI layer, scaled by `devicePixelRatio` and redrawn only while a rope stroke
+  is active. `ViewportInput` exposes `ropeActive` plus the last emitted brush
+  point and the last raw pen point; the page draws them from an `onRope`
+  callback, so samples that stay inside the rope still update the guide without
+  marking the document dirty. `ropeActive` is only set when the effective mode
+  is rope and the amount is above 0.
+- The guide uses `rgba(120, 200, 255, 0.6)` for both the line and a 3 px pen dot.
+  It is cleared on pointerup/cancel and when "Show rope" is turned off.
 - The stabilized-stroke self-test draws a rope stroke shorter than the rope, so
   the only ink past the touch point comes from catch-up, then checks that the
   pixel at the pen-lift point is painted, that undo restores the exact layer
