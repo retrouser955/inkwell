@@ -92,6 +92,10 @@ Android tablets.
   wand (active layer or flattened composite), a cached marching-squares
   outline, and undoable snapshots of only the changed bounds. Canvas flips
   mirror the selection along with the pixels.
+- Rectangle, ellipse, lasso, and magic-wand selection tools with a live drag
+  overlay and marching-ants outline. Brush, eraser, smudge, and blur are clipped
+  to the mask in both the live preview and the committed pixels, and stroke
+  history rectangles are intersected with the selection bounds.
 
 ## Requirements
 
@@ -644,3 +648,42 @@ lockfile integrity command.
   modes by mask hash through undo/redo, tight and enlarged bounds, wand
   tolerance 0/40, contiguous islands, composite sampling, outline closure and
   caching, feather edges, and selection mirroring during document flips.
+- Selection input lives in `src/lib/engine/selection/selectTool.ts` and is
+  routed from `ViewportInput` when `tools.tool === "select"`. Pen and mouse
+  only; touch remains navigation. The select path bypasses the stabilizer and
+  ignores gestures while `transformActive` is set for the future transform
+  prompt. Space+pen or Space+mouse starts a pan before selection starts.
+- Rect and ellipse drag from pointerdown to the current document point. The
+  lasso stores document points in a growable preallocated Float32Array and only
+  appends a point after 2 screen pixels of movement, then closes and fills on
+  pointerup; fewer than 3 points is ignored. A tap with no drag deselects only
+  in `replace` mode, which is treated as the unmodified case.
+- The wand commits on pointerup when total movement stays under 8 screen pixels.
+  `wandSample: "all"` maps to the existing flattened-composite sampling path.
+  Tool state defaults are tolerance 32, contiguous on, sample layer.
+- `Document.selectionPreview` is transient drag geometry. It never marks the
+  project dirty; the select tool calls the renderer directly, so dragging only
+  redraws the overlay and does not re-composite layers.
+- Marching ants draw after the cached layer composite. Outline segments are
+  stitched into closed polylines by their shared endpoints so the dash pattern
+  runs continuously, converted to screen space by hand, culled by loop bounds,
+  and stroked as a solid black 1px underlay plus a white 1px dashed 4/4 line.
+  A 100 ms interval advances `lineDashOffset` at 10 fps and only runs while the
+  selection is non-empty and the tab is visible; it only calls `markDirty`, so
+  the composite cache is reused.
+- The live rect/ellipse/lasso outline draws in document space through the
+  viewport matrix with a 1/zoom line width, keeping the drag overlay readable
+  through rotation and zoom.
+- Stroke clipping is incremental: after each stamp batch, `BrushEngine` copies
+  that batch's raw (or grained) pixels into `Document.clippedStrokeCanvas` and
+  applies `destination-in` with the mask. The renderer and commit path both read
+  the clipped buffer when `strokeClipped` is set, so preview and result match.
+  Smudge and blur mask each stamp temp before it touches the layer.
+- `dirtyRect()` intersects the stroke rectangle with the selection bounds when
+  a selection exists, so history snapshots never include unselected pixels.
+  Fully outside-selection strokes produce an empty clipped buffer and no
+  history entry.
+- The temporary top-bar selection group shows Select plus Rect/Ellipse/Lasso/
+  Wand shape buttons, Rep/Add/Sub/Int mode buttons, and Deselect/All/Invert
+  actions while the select tool is active. The canvas switches to a crosshair
+  and the brush-size cursor is hidden.

@@ -1,5 +1,6 @@
 import type { BrushEngine } from "./brush";
 import type { History } from "./history";
+import type { SelectTool } from "./selection/selectTool";
 import { Stabilizer } from "./stabilizer";
 import type { StabPoint } from "./stabilizer";
 import type { DocPoint, Viewport } from "./viewport";
@@ -26,6 +27,7 @@ export class ViewportInput {
   private readonly viewport: Viewport;
   private readonly brush: BrushEngine;
   private readonly history: History;
+  private readonly selectTool: SelectTool;
   private readonly onCursor: (
     screenX: number,
     screenY: number,
@@ -49,6 +51,8 @@ export class ViewportInput {
 
   /** False while a modal screen (the gallery) owns the keyboard. */
   enabled = true;
+  /** Set by the page while the select tool is active. */
+  selectActive = false;
 
   /** Rope visual state, read by the UI overlay while a rope stroke is active. */
   ropeActive = false;
@@ -58,6 +62,7 @@ export class ViewportInput {
   ropePenScreenY = 0;
 
   private strokePointerId: number | null = null;
+  private selectPointerId: number | null = null;
   private spaceDown = false;
   private panPointerId: number | null = null;
   private lastPanScreenX = 0;
@@ -82,6 +87,7 @@ export class ViewportInput {
     viewport: Viewport,
     brush: BrushEngine,
     history: History,
+    selectTool: SelectTool,
     onCursor: (
       screenX: number,
       screenY: number,
@@ -94,6 +100,7 @@ export class ViewportInput {
     this.viewport = viewport;
     this.brush = brush;
     this.history = history;
+    this.selectTool = selectTool;
     this.onCursor = onCursor;
     this.onChange = onChange;
     this.onRope = onRope;
@@ -112,6 +119,7 @@ export class ViewportInput {
 
   destroy(): void {
     this.endStroke();
+    this.cancelSelect();
     this.activePenPointers.clear();
     this.onCursor(0, 0, false);
 
@@ -135,6 +143,37 @@ export class ViewportInput {
 
   private readonly onPointerDown = (event: PointerEvent) => {
     this.updateCursor(event);
+
+    if (
+      this.selectActive &&
+      (event.pointerType === "pen" || event.pointerType === "mouse")
+    ) {
+      if (event.pointerType === "pen") {
+        this.activePenPointers.add(event.pointerId);
+        this.cancelTouchPointers();
+      } else {
+        if (this.activePenPointers.size > 0) return;
+        if (event.button !== 0) return;
+      }
+
+      if (this.spaceDown) {
+        this.beginPan(event);
+        return;
+      }
+
+      if (this.selectPointerId !== null) return;
+      const started = this.selectTool.begin(
+        event.offsetX,
+        event.offsetY,
+        event.pointerType,
+      );
+      if (started) {
+        this.selectPointerId = event.pointerId;
+        this.setPointerCapture(event.pointerId);
+      }
+      event.preventDefault();
+      return;
+    }
 
     if (event.pointerType === "pen") {
       this.activePenPointers.add(event.pointerId);
@@ -166,6 +205,12 @@ export class ViewportInput {
 
   private readonly onPointerMove = (event: PointerEvent) => {
     this.updateCursor(event);
+
+    if (event.pointerId === this.selectPointerId) {
+      this.extendSelect(event);
+      event.preventDefault();
+      return;
+    }
 
     if (event.pointerId === this.strokePointerId) {
       this.extendStroke(event);
@@ -221,6 +266,18 @@ export class ViewportInput {
   private readonly onPointerEnd = (event: PointerEvent) => {
     if (event.pointerType === "pen") {
       this.activePenPointers.delete(event.pointerId);
+    }
+
+    if (event.pointerId === this.selectPointerId) {
+      if (event.type === "pointerup") {
+        this.extendSelect(event);
+        this.selectTool.finish();
+      } else {
+        this.selectTool.cancel();
+      }
+      this.selectPointerId = null;
+      this.releasePointerCapture(event.pointerId);
+      return;
     }
 
     if (event.pointerId === this.strokePointerId) {
@@ -328,6 +385,7 @@ export class ViewportInput {
     if (this.strokePointerId !== null) {
       this.endStroke();
     }
+    this.cancelSelect();
     this.activePenPointers.clear();
 
     if (this.panPointerId !== null) {
@@ -347,12 +405,29 @@ export class ViewportInput {
   };
 
   private updateCursor(event: PointerEvent): void {
-    if (event.pointerType === "touch") {
+    if (this.selectActive || event.pointerType === "touch") {
       this.onCursor(0, 0, false);
       return;
     }
 
     this.onCursor(event.offsetX, event.offsetY, true);
+  }
+
+  private extendSelect(event: PointerEvent): void {
+    const coalesced = event.getCoalescedEvents?.() ?? [];
+    for (let i = 0; i < coalesced.length; i++) {
+      this.selectTool.move(coalesced[i].offsetX, coalesced[i].offsetY);
+    }
+    this.selectTool.move(event.offsetX, event.offsetY);
+  }
+
+  private cancelSelect(): void {
+    if (this.selectPointerId === null) return;
+
+    const pointerId = this.selectPointerId;
+    this.selectPointerId = null;
+    this.selectTool.cancel();
+    this.releasePointerCapture(pointerId);
   }
 
   private beginStroke(event: PointerEvent): void {

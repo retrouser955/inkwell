@@ -16,6 +16,18 @@ const BACKGROUND_COLOR = "#2b2b2b";
 const SHADOW_BLUR = 24;
 const SHADOW_OFFSET_Y = 8;
 const PIXELATED_ZOOM = 2;
+const ANTS_DASH_LENGTH = 4;
+const ANTS_TICK_MS = 100;
+const ANTS_OFFSET_CYCLE = 8;
+const ANTS_CULL_PADDING = 8;
+
+interface AntsLoop {
+  points: Float32Array;
+  minDocX: number;
+  minDocY: number;
+  maxDocX: number;
+  maxDocY: number;
+}
 
 const FNV_OFFSET_BASIS = 2166136261 | 0;
 const FNV_PRIME = 16777619;
@@ -174,9 +186,11 @@ function drawStrokePixels(
   target.globalAlpha = clamp01(document.strokeOpacity);
   target.globalCompositeOperation = operation;
   target.drawImage(
-    document.strokeGrained
-      ? document.grainedStrokeCanvas
-      : document.strokeCanvas,
+    document.strokeClipped
+      ? document.clippedStrokeCanvas
+      : document.strokeGrained
+        ? document.grainedStrokeCanvas
+        : document.strokeCanvas,
     0,
     0,
   );
@@ -226,6 +240,10 @@ export class Canvas2DRenderer implements Renderer {
   private devicePixelRatio = 1;
   private dirty = false;
   private frameId: number | null = null;
+  private antsTimer: number | null = null;
+  private antsOffset = 0;
+  private antsVersion = -1;
+  private antsLoops: AntsLoop[] = [];
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -241,6 +259,13 @@ export class Canvas2DRenderer implements Renderer {
     this.context = context;
     this.document = document;
     this.viewport = viewport;
+
+    if (typeof globalThis.document !== "undefined") {
+      globalThis.document.addEventListener(
+        "visibilitychange",
+        this.onVisibilityChange,
+      );
+    }
   }
 
   resize(
@@ -285,10 +310,65 @@ export class Canvas2DRenderer implements Renderer {
       this.frameId = null;
     }
 
+    this.stopAntsTimer();
+    this.antsLoops = [];
+    this.antsVersion = -1;
+    if (typeof globalThis.document !== "undefined") {
+      globalThis.document.removeEventListener(
+        "visibilitychange",
+        this.onVisibilityChange,
+      );
+    }
+
     this.documentCanvas = null;
     this.documentContext = null;
     this.buffers = null;
     this.compositeValid = false;
+  }
+
+  private readonly onVisibilityChange = () => {
+    this.syncAntsTimer();
+    this.markDirty();
+  };
+
+  private readonly antsTick = () => {
+    if (
+      typeof globalThis.document !== "undefined" &&
+      globalThis.document.visibilityState !== "visible"
+    ) {
+      return;
+    }
+
+    this.antsOffset = (this.antsOffset + 1) % ANTS_OFFSET_CYCLE;
+    this.markDirty();
+  };
+
+  /** Starts or stops the marching-ants timer as the selection appears. */
+  private syncAntsTimer(): void {
+    if (typeof window === "undefined") return;
+
+    const visible =
+      typeof globalThis.document === "undefined" ||
+      globalThis.document.visibilityState === "visible";
+    const shouldRun = visible && !this.document.selection.isEmpty();
+
+    if (shouldRun) {
+      if (this.antsTimer === null) {
+        this.antsTimer = window.setInterval(
+          this.antsTick,
+          ANTS_TICK_MS,
+        );
+      }
+      return;
+    }
+
+    this.stopAntsTimer();
+  }
+
+  private stopAntsTimer(): void {
+    if (this.antsTimer === null) return;
+    window.clearInterval(this.antsTimer);
+    this.antsTimer = null;
   }
 
   private readonly frame = () => {
@@ -331,6 +411,170 @@ export class Canvas2DRenderer implements Renderer {
     context.imageSmoothingEnabled = this.viewport.zoom <= PIXELATED_ZOOM;
     context.imageSmoothingQuality = "low";
     context.drawImage(composite, 0, 0);
+
+    this.drawSelectionPreview(context);
+    this.drawSelectionAnts(context);
+    this.syncAntsTimer();
+  }
+
+  /**
+   * Live rectangle/ellipse/lasso outline while the select pointer is down.
+   * Drawn in document space so rotation and viewport scale stay correct.
+   */
+  private drawSelectionPreview(context: CanvasRenderingContext2D): void {
+    const preview = this.document.selectionPreview;
+    if (!preview) return;
+
+    const matrix = this.viewport.matrix;
+    const dpr = this.devicePixelRatio;
+    const zoom = Math.max(0.0001, this.viewport.zoom);
+    const dash = ANTS_DASH_LENGTH / zoom;
+
+    context.save();
+    context.setTransform(
+      dpr * matrix.a,
+      dpr * matrix.b,
+      dpr * matrix.c,
+      dpr * matrix.d,
+      dpr * matrix.e,
+      dpr * matrix.f,
+    );
+    context.lineWidth = 1 / zoom;
+    context.lineCap = "butt";
+    context.lineJoin = "round";
+
+    context.beginPath();
+    if (preview.shape === "rect") {
+      const left = Math.min(preview.startDocX, preview.currentDocX);
+      const top = Math.min(preview.startDocY, preview.currentDocY);
+      const width = Math.abs(preview.currentDocX - preview.startDocX);
+      const height = Math.abs(preview.currentDocY - preview.startDocY);
+      context.rect(left, top, width, height);
+    } else if (preview.shape === "ellipse") {
+      const centerX = (preview.startDocX + preview.currentDocX) * 0.5;
+      const centerY = (preview.startDocY + preview.currentDocY) * 0.5;
+      const radiusX = Math.abs(preview.currentDocX - preview.startDocX) * 0.5;
+      const radiusY = Math.abs(preview.currentDocY - preview.startDocY) * 0.5;
+      context.ellipse(
+        centerX,
+        centerY,
+        radiusX,
+        radiusY,
+        0,
+        0,
+        Math.PI * 2,
+      );
+    } else if (preview.pointCount > 0) {
+      context.moveTo(preview.points[0], preview.points[1]);
+      for (let i = 1; i < preview.pointCount; i++) {
+        context.lineTo(preview.points[i * 2], preview.points[i * 2 + 1]);
+      }
+    }
+
+    context.setLineDash([]);
+    context.strokeStyle = "rgba(0, 0, 0, 0.75)";
+    context.stroke();
+    context.setLineDash([dash, dash]);
+    context.strokeStyle = "rgba(255, 255, 255, 0.95)";
+    context.stroke();
+    context.restore();
+  }
+
+  /**
+   * Marching ants over the cached selection outline. Segments are converted
+   * to screen space so the 1px line and 4/4 dash stay constant at any zoom.
+   */
+  private drawSelectionAnts(context: CanvasRenderingContext2D): void {
+    const selection = this.document.selection;
+    if (selection.isEmpty()) return;
+
+    const loops = this.ensureAntsLoops();
+    if (loops.length === 0) return;
+
+    const matrix = this.viewport.matrix;
+    const dpr = this.devicePixelRatio;
+    const screenWidth = this.screenWidth;
+    const screenHeight = this.screenHeight;
+    const left = -ANTS_CULL_PADDING;
+    const top = -ANTS_CULL_PADDING;
+    const right = screenWidth + ANTS_CULL_PADDING;
+    const bottom = screenHeight + ANTS_CULL_PADDING;
+
+    context.save();
+    context.setTransform(dpr, 0, 0, dpr, 0, 0);
+    context.lineWidth = 1;
+    context.lineCap = "butt";
+    context.lineJoin = "round";
+    context.beginPath();
+
+    for (const loop of loops) {
+      // Conservative bounding-box cull in screen space. Rotation makes the
+      // box larger than necessary, which is fine.
+      const x0 =
+        matrix.a * loop.minDocX + matrix.c * loop.minDocY + matrix.e;
+      const y0 =
+        matrix.b * loop.minDocX + matrix.d * loop.minDocY + matrix.f;
+      const x1 =
+        matrix.a * loop.maxDocX + matrix.c * loop.minDocY + matrix.e;
+      const y1 =
+        matrix.b * loop.maxDocX + matrix.d * loop.minDocY + matrix.f;
+      const x2 =
+        matrix.a * loop.maxDocX + matrix.c * loop.maxDocY + matrix.e;
+      const y2 =
+        matrix.b * loop.maxDocX + matrix.d * loop.maxDocY + matrix.f;
+      const x3 =
+        matrix.a * loop.minDocX + matrix.c * loop.maxDocY + matrix.e;
+      const y3 =
+        matrix.b * loop.minDocX + matrix.d * loop.maxDocY + matrix.f;
+
+      const minX = Math.min(x0, x1, x2, x3);
+      const maxX = Math.max(x0, x1, x2, x3);
+      const minY = Math.min(y0, y1, y2, y3);
+      const maxY = Math.max(y0, y1, y2, y3);
+      if (maxX < left || minX > right || maxY < top || minY > bottom) {
+        continue;
+      }
+
+      const points = loop.points;
+      if (points.length < 4) continue;
+
+      context.moveTo(
+        matrix.a * points[0] + matrix.c * points[1] + matrix.e,
+        matrix.b * points[0] + matrix.d * points[1] + matrix.f,
+      );
+      for (let i = 1; i < points.length / 2; i++) {
+        const docX = points[i * 2];
+        const docY = points[i * 2 + 1];
+        context.lineTo(
+          matrix.a * docX + matrix.c * docY + matrix.e,
+          matrix.b * docX + matrix.d * docY + matrix.f,
+        );
+      }
+    }
+
+    context.setLineDash([]);
+    context.strokeStyle = "rgba(0, 0, 0, 0.9)";
+    context.stroke();
+
+    context.setLineDash([ANTS_DASH_LENGTH, ANTS_DASH_LENGTH]);
+    context.lineDashOffset = -this.antsOffset;
+    context.strokeStyle = "rgba(255, 255, 255, 0.95)";
+    context.stroke();
+    context.restore();
+  }
+
+  /**
+   * Stitches marching-squares segments into closed polylines so the dash
+   * pattern runs continuously around each contour. Cached by selection
+   * version, since segment order is stable until the mask changes.
+   */
+  private ensureAntsLoops(): AntsLoop[] {
+    const selection = this.document.selection;
+    if (this.antsVersion === selection.version) return this.antsLoops;
+
+    this.antsVersion = selection.version;
+    this.antsLoops = buildAntsLoops(selection.getOutline());
+    return this.antsLoops;
   }
 
   private drawShadow(context: CanvasRenderingContext2D): void {
@@ -438,6 +682,108 @@ function hashString(hash: number, value: string): number {
     result = Math.imul(result ^ value.charCodeAt(i), FNV_PRIME);
   }
   return result;
+}
+
+/**
+ * Joins unordered marching-squares segments into closed polylines. Shared
+ * endpoints are bit-identical because the mask tracer computes both sides of
+ * an edge with the same formula, so exact float keys are safe here.
+ */
+function buildAntsLoops(outline: Float32Array): AntsLoop[] {
+  const segmentCount = Math.floor(outline.length / 4);
+  if (segmentCount === 0) return [];
+
+  const adjacency = new Map<string, number[]>();
+  const keyAt = (index: number): string =>
+    `${outline[index]},${outline[index + 1]}`;
+
+  for (let i = 0; i < segmentCount; i++) {
+    const startKey = keyAt(i * 4);
+    const endKey = keyAt(i * 4 + 2);
+
+    const starts = adjacency.get(startKey);
+    if (starts) starts.push(i);
+    else adjacency.set(startKey, [i]);
+
+    const ends = adjacency.get(endKey);
+    if (ends) ends.push(i);
+    else adjacency.set(endKey, [i]);
+  }
+
+  const used = new Uint8Array(segmentCount);
+  const loops: AntsLoop[] = [];
+
+  for (let start = 0; start < segmentCount; start++) {
+    if (used[start] !== 0) continue;
+    used[start] = 1;
+
+    const base = start * 4;
+    const startX = outline[base];
+    const startY = outline[base + 1];
+    const startKey = `${startX},${startY}`;
+    let currentKey = `${outline[base + 2]},${outline[base + 3]}`;
+    const points: number[] = [
+      startX,
+      startY,
+      outline[base + 2],
+      outline[base + 3],
+    ];
+
+    // A closed contour returns to its first endpoint. Guards stop malformed
+    // or open contours from looping forever.
+    let guard = segmentCount;
+    while (currentKey !== startKey && guard-- > 0) {
+      const candidates = adjacency.get(currentKey);
+      if (!candidates) break;
+
+      let next = -1;
+      for (let i = 0; i < candidates.length; i++) {
+        if (used[candidates[i]] === 0) {
+          next = candidates[i];
+          break;
+        }
+      }
+      if (next < 0) break;
+
+      used[next] = 1;
+      const nextBase = next * 4;
+      const x1 = outline[nextBase];
+      const y1 = outline[nextBase + 1];
+      const x2 = outline[nextBase + 2];
+      const y2 = outline[nextBase + 3];
+
+      if (`${x1},${y1}` === currentKey) {
+        points.push(x2, y2);
+        currentKey = `${x2},${y2}`;
+      } else {
+        points.push(x1, y1);
+        currentKey = `${x1},${y1}`;
+      }
+    }
+
+    if (points.length < 4) continue;
+
+    let minDocX = points[0];
+    let maxDocX = points[0];
+    let minDocY = points[1];
+    let maxDocY = points[1];
+    for (let i = 2; i < points.length; i += 2) {
+      if (points[i] < minDocX) minDocX = points[i];
+      if (points[i] > maxDocX) maxDocX = points[i];
+      if (points[i + 1] < minDocY) minDocY = points[i + 1];
+      if (points[i + 1] > maxDocY) maxDocY = points[i + 1];
+    }
+
+    loops.push({
+      points: Float32Array.from(points),
+      minDocX,
+      minDocY,
+      maxDocX,
+      maxDocY,
+    });
+  }
+
+  return loops;
 }
 
 function clamp01(value: number): number {

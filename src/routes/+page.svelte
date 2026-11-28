@@ -10,6 +10,7 @@
   import { loadFromBytes } from "$lib/engine/project/deserialize";
   import { saveToBytes } from "$lib/engine/project/serialize";
   import { Canvas2DRenderer } from "$lib/engine/renderer";
+  import { SelectTool } from "$lib/engine/selection/selectTool";
   import { Viewport } from "$lib/engine/viewport";
   import { tools } from "$lib/state/tools.svelte";
   import { layers } from "$lib/state/layers.svelte";
@@ -46,6 +47,7 @@
     unsubscribeChange: () => void;
     input: ViewportInput;
     renderer: Canvas2DRenderer;
+    selectTool: SelectTool;
   }
 
   let workspace: Workspace | null = null;
@@ -171,6 +173,15 @@
       canRedo = historyManager.canRedo;
     });
 
+    const selectTool = new SelectTool(inkDocument, viewport, () => {
+      renderer.markDirty();
+    });
+    selectTool.shape = untrack(() => tools.selectShape);
+    selectTool.mode = untrack(() => tools.selectMode);
+    selectTool.tolerance = untrack(() => tools.wandTolerance);
+    selectTool.contiguous = untrack(() => tools.wandContiguous);
+    selectTool.sample = untrack(() => tools.wandSample);
+
     const brush = new BrushEngine(
       inkDocument,
       untrack(() => getBrushPreset(tools.activeBrushId)),
@@ -184,6 +195,7 @@
       viewport,
       brush,
       historyManager,
+      selectTool,
       handleCursor,
       () => {
         renderer.markDirty();
@@ -192,6 +204,7 @@
       drawRope,
     );
     input.enabled = !untrack(() => galleryOpen);
+    input.selectActive = untrack(() => tools.tool === "select");
 
     untrack(() => {
       if (meta) project.attachLoaded(inkDocument, meta);
@@ -242,6 +255,7 @@
       unsubscribeChange,
       input,
       renderer,
+      selectTool,
     };
   };
 
@@ -362,6 +376,18 @@
 
   const redo = () => {
     history?.redo();
+  };
+
+  const selectAll = () => {
+    workspace?.document.selectAll();
+  };
+
+  const deselectSelection = () => {
+    workspace?.document.deselect();
+  };
+
+  const invertSelection = () => {
+    workspace?.document.invertSelection();
   };
 
   const addLayerShortcut = () => {
@@ -542,7 +568,7 @@
       engine.size = tools.size;
       engine.opacity = tools.opacity;
       engine.color = tools.color;
-      engine.mode = tools.tool;
+      engine.mode = tools.tool === "eraser" ? "eraser" : "brush";
 
       const stabilization = tools.stabilization;
       engine.stabilization.mode = stabilization.mode;
@@ -554,6 +580,18 @@
   $effect(() => {
     const current = workspace;
     if (current) current.input.enabled = !galleryOpen;
+  });
+
+  $effect(() => {
+    const current = workspace;
+    if (!current) return;
+
+    current.input.selectActive = tools.tool === "select";
+    current.selectTool.shape = tools.selectShape;
+    current.selectTool.mode = tools.selectMode;
+    current.selectTool.tolerance = tools.wandTolerance;
+    current.selectTool.contiguous = tools.wandContiguous;
+    current.selectTool.sample = tools.wandSample;
   });
 
   $effect(() => {
@@ -574,7 +612,11 @@
 </script>
 
 <main class="workspace">
-  <canvas class="canvas" bind:this={canvasElement}></canvas>
+  <canvas
+    class="canvas"
+    class:select-tool={tools.tool === "select"}
+    bind:this={canvasElement}
+  ></canvas>
   <canvas
     class="rope-overlay"
     bind:this={ropeCanvas}
@@ -588,6 +630,9 @@
       onUndo={undo}
       onRedo={redo}
       onNotice={showToast}
+      onSelectAll={selectAll}
+      onDeselect={deselectSelection}
+      onInvertSelection={invertSelection}
       onOpenGallery={() => {
         galleryOpen = true;
       }}
@@ -634,6 +679,10 @@
     height: 100%;
     touch-action: none;
     cursor: none;
+  }
+
+  .canvas.select-tool {
+    cursor: crosshair;
   }
 
   .rope-overlay {

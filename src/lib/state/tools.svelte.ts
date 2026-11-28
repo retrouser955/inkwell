@@ -1,4 +1,9 @@
 import type { BrushMode } from "$lib/engine/brush";
+import type { SelectMode } from "$lib/engine/selection/selection";
+import type {
+  SelectShape,
+  WandSample,
+} from "$lib/engine/selection/selectTool";
 import {
   BRUSH_PRESETS,
   DEFAULT_BRUSH_ID,
@@ -59,11 +64,16 @@ function parseSettings(value: unknown): StabilizerSettings | null {
 const defaultBrush = getBrushPreset(DEFAULT_BRUSH_ID);
 
 export class ToolState {
-  tool = $state<BrushMode>("brush");
+  tool = $state<BrushMode | "select">("brush");
   color = $state("#1a1a1a");
   activeBrushId = $state(DEFAULT_BRUSH_ID);
   size = $state(defaultBrush.size.default);
   opacity = $state(defaultBrush.opacity.default);
+  selectShape = $state<SelectShape>("rect");
+  selectMode = $state<SelectMode>("replace");
+  wandTolerance = $state(32);
+  wandContiguous = $state(true);
+  wandSample = $state<WandSample>("layer");
   /** Non-null once the user edits the active brush's stabilization. */
   stabilizationOverride = $state<StabilizerSettings | null>(null);
   showRope = $state(true);
@@ -108,8 +118,13 @@ export class ToolState {
     this.persist();
   }
 
-  selectTool(tool: BrushMode): void {
+  selectTool(tool: BrushMode | "select"): void {
     if (this.tool === tool) return;
+
+    if (tool === "select") {
+      this.tool = tool;
+      return;
+    }
 
     this.tool = tool;
     const presetId =

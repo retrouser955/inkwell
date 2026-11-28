@@ -40,6 +40,7 @@ export class BrushEngine {
   private readonly onNotice: (message: string) => void;
   private readonly strokeContext: OffscreenCanvasRenderingContext2D;
   private readonly grainedContext: OffscreenCanvasRenderingContext2D;
+  private readonly clippedContext: OffscreenCanvasRenderingContext2D;
 
   private tipMask: TipMask | null = null;
   private tipMaskKind: TipKind | null = null;
@@ -102,7 +103,8 @@ export class BrushEngine {
   ) {
     const strokeContext = document.strokeCanvas.getContext("2d");
     const grainedContext = document.grainedStrokeCanvas.getContext("2d");
-    if (!strokeContext || !grainedContext) {
+    const clippedContext = document.clippedStrokeCanvas.getContext("2d");
+    if (!strokeContext || !grainedContext || !clippedContext) {
       throw new Error("Stroke canvas 2D context is not available.");
     }
 
@@ -120,6 +122,7 @@ export class BrushEngine {
     this.onNotice = onNotice;
     this.strokeContext = strokeContext;
     this.grainedContext = grainedContext;
+    this.clippedContext = clippedContext;
   }
 
   /** Returns false when the active layer refuses the stroke. */
@@ -144,6 +147,7 @@ export class BrushEngine {
     this.document.strokeActive = true;
     this.document.strokeOpacity = clamp01(this.opacity);
     this.document.strokeErases = this.strokeWillErase();
+    this.document.strokeClipped = false;
     this.strokeContext.clearRect(
       0,
       0,
@@ -151,6 +155,12 @@ export class BrushEngine {
       this.document.height,
     );
     this.grainedContext.clearRect(
+      0,
+      0,
+      this.document.width,
+      this.document.height,
+    );
+    this.clippedContext.clearRect(
       0,
       0,
       this.document.width,
@@ -180,7 +190,8 @@ export class BrushEngine {
 
     this.stamp(docX, docY, this.previousPressure, tiltX, tiltY);
     this.distanceToNextStamp = this.spacingDoc;
-    if (!this.directTool) this.applyGrain();
+    const rect = this.applyGrain();
+    if (!this.directTool) this.updateClippedStroke(rect);
     this.onChange();
     return true;
   }
@@ -246,7 +257,8 @@ export class BrushEngine {
     this.previousTiltX = tiltX;
     this.previousTiltY = tiltY;
     this.document.strokeOpacity = clamp01(this.opacity);
-    if (!this.directTool) this.applyGrain();
+    const rect = this.applyGrain();
+    if (!this.directTool) this.updateClippedStroke(rect);
 
     this.onChange();
   }
@@ -257,7 +269,8 @@ export class BrushEngine {
     if (this.directTool) {
       this.finishDirectStroke();
     } else {
-      this.applyGrain();
+      const rect = this.applyGrain();
+      this.updateClippedStroke(rect);
       this.composite();
     }
 
@@ -268,10 +281,20 @@ export class BrushEngine {
   private composite(): void {
     const layer = this.document.activeLayer;
     const layerContext = layer.canvas.getContext("2d");
+    const selection = this.document.selection;
+
+    // Final mask pass over the whole stroke rect so the commit can never
+    // disagree with the incremental live preview.
+    if (!selection.isEmpty()) {
+      this.updateClippedStroke(this.strokeRect());
+    }
+
     const rect = this.dirtyRect();
-    const strokeCanvas = this.document.strokeGrained
-      ? this.document.grainedStrokeCanvas
-      : this.document.strokeCanvas;
+    const strokeCanvas = this.document.strokeClipped
+      ? this.document.clippedStrokeCanvas
+      : this.document.strokeGrained
+        ? this.document.grainedStrokeCanvas
+        : this.document.strokeCanvas;
 
     if (layerContext) {
       const before = rect
@@ -315,12 +338,62 @@ export class BrushEngine {
       this.document.width,
       this.document.height,
     );
+    this.clippedContext.clearRect(
+      0,
+      0,
+      this.document.width,
+      this.document.height,
+    );
     this.document.strokeActive = false;
     this.document.strokeGrained = false;
+    this.document.strokeClipped = false;
     this.document.strokeOpacity = 1;
     this.document.strokeErases = false;
     this.grainActive = false;
     this.batchDirtyValid = false;
+  }
+
+  /**
+   * Copies the current stroke buffer for one dirty batch into the clipped
+   * buffer and multiplies it by the selection mask. Only the batch rectangle
+   * is touched, so long strokes never re-mask earlier pixels.
+   */
+  private updateClippedStroke(rect: Rect | null): void {
+    if (this.document.selection.isEmpty()) {
+      this.document.strokeClipped = false;
+      return;
+    }
+
+    if (!rect) return;
+
+    const context = this.clippedContext;
+    const source = this.document.strokeGrained
+      ? this.document.grainedStrokeCanvas
+      : this.document.strokeCanvas;
+    const { x, y, width, height } = rect;
+
+    context.save();
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.globalAlpha = 1;
+    context.globalCompositeOperation = "source-over";
+    context.filter = "none";
+    context.clearRect(x, y, width, height);
+    context.drawImage(source, x, y, width, height, x, y, width, height);
+    context.globalCompositeOperation = "destination-in";
+    context.drawImage(
+      this.document.selection.mask,
+      x,
+      y,
+      width,
+      height,
+      x,
+      y,
+      width,
+      height,
+    );
+    context.restore();
+
+    this.document.strokeClipped = true;
   }
 
   private stampSegment(
@@ -594,6 +667,13 @@ export class BrushEngine {
     tempContext.globalCompositeOperation = "destination-in";
     tempContext.drawImage(mask.canvas, 0, 0, drawWidth, drawHeight);
     tempContext.globalCompositeOperation = "source-over";
+    this.clipStampToSelection(
+      tempContext,
+      docX,
+      docY,
+      drawWidth,
+      drawHeight,
+    );
 
     const alpha = clamp01(
       this.effectiveFlow(pressure) * clamp01(this.opacity),
@@ -674,6 +754,13 @@ export class BrushEngine {
     tempContext.globalCompositeOperation = "destination-in";
     tempContext.drawImage(mask.canvas, 0, 0, drawWidth, drawHeight);
     tempContext.globalCompositeOperation = "source-over";
+    this.clipStampToSelection(
+      tempContext,
+      docX,
+      docY,
+      drawWidth,
+      drawHeight,
+    );
 
     this.drawDirectStamp(
       layerContext,
@@ -685,6 +772,32 @@ export class BrushEngine {
       rotation,
       alpha,
     );
+  }
+
+  /**
+   * Multiplies a direct-tool stamp by the selection mask before it touches
+   * the layer. The full mask is drawn with a translated transform so stamp
+   * areas hanging off the document edge still line up.
+   */
+  private clipStampToSelection(
+    context: OffscreenCanvasRenderingContext2D,
+    docX: number,
+    docY: number,
+    width: number,
+    height: number,
+  ): void {
+    if (this.document.selection.isEmpty()) return;
+
+    const sourceX = docX - width * 0.5;
+    const sourceY = docY - height * 0.5;
+
+    context.save();
+    context.setTransform(1, 0, 0, 1, -sourceX, -sourceY);
+    context.globalAlpha = 1;
+    context.globalCompositeOperation = "destination-in";
+    context.filter = "none";
+    context.drawImage(this.document.selection.mask, 0, 0);
+    context.restore();
   }
 
   private drawDirectStamp(
@@ -833,8 +946,15 @@ export class BrushEngine {
       this.document.width,
       this.document.height,
     );
+    this.clippedContext.clearRect(
+      0,
+      0,
+      this.document.width,
+      this.document.height,
+    );
     this.document.strokeActive = false;
     this.document.strokeGrained = false;
+    this.document.strokeClipped = false;
     this.document.strokeOpacity = 1;
     this.document.strokeErases = false;
     this.grainActive = false;
@@ -938,33 +1058,18 @@ export class BrushEngine {
     return pattern;
   }
 
-  private applyGrain(): void {
-    if (!this.grainActive) {
-      this.batchDirtyValid = false;
-      return;
-    }
-
-    if (!this.batchDirtyValid) return;
+  private applyGrain(): Rect | null {
+    const rect = this.batchRect();
     this.batchDirtyValid = false;
+    if (!rect) return null;
 
-    const x = Math.max(0, Math.floor(this.batchDirtyMinDocX));
-    const y = Math.max(0, Math.floor(this.batchDirtyMinDocY));
-    const right = Math.min(
-      this.document.width,
-      Math.ceil(this.batchDirtyMaxDocX),
-    );
-    const bottom = Math.min(
-      this.document.height,
-      Math.ceil(this.batchDirtyMaxDocY),
-    );
-    if (right <= x || bottom <= y) return;
+    if (!this.grainActive) return rect;
 
     const pattern = this.grainPattern;
-    if (!pattern) return;
+    if (!pattern) return rect;
 
     const context = this.grainedContext;
-    const width = right - x;
-    const height = bottom - y;
+    const { x, y, width, height } = rect;
 
     context.globalCompositeOperation = "source-over";
     context.globalAlpha = 1;
@@ -988,6 +1093,7 @@ export class BrushEngine {
 
     context.globalCompositeOperation = "source-over";
     context.globalAlpha = 1;
+    return rect;
   }
 
   private expandDirtyBounds(
@@ -1042,7 +1148,31 @@ export class BrushEngine {
     if (maxY > this.batchDirtyMaxDocY) this.batchDirtyMaxDocY = maxY;
   }
 
-  private dirtyRect(): Rect | null {
+  private batchRect(): Rect | null {
+    if (!this.batchDirtyValid) return null;
+
+    const x = Math.max(0, Math.floor(this.batchDirtyMinDocX));
+    const y = Math.max(0, Math.floor(this.batchDirtyMinDocY));
+    const right = Math.min(
+      this.document.width,
+      Math.ceil(this.batchDirtyMaxDocX),
+    );
+    const bottom = Math.min(
+      this.document.height,
+      Math.ceil(this.batchDirtyMaxDocY),
+    );
+
+    if (right <= x || bottom <= y) return null;
+
+    return {
+      x,
+      y,
+      width: right - x,
+      height: bottom - y,
+    };
+  }
+
+  private strokeRect(): Rect | null {
     if (!this.dirtyValid) return null;
 
     const x = Math.max(0, Math.floor(this.dirtyMinDocX));
@@ -1055,6 +1185,29 @@ export class BrushEngine {
       this.document.height,
       Math.ceil(this.dirtyMaxDocY),
     );
+
+    if (right <= x || bottom <= y) return null;
+
+    return {
+      x,
+      y,
+      width: right - x,
+      height: bottom - y,
+    };
+  }
+
+  private dirtyRect(): Rect | null {
+    const rect = this.strokeRect();
+    if (!rect) return null;
+
+    const selection = this.document.selection;
+    const bounds = selection.bounds;
+    if (selection.isEmpty() || !bounds) return rect;
+
+    const x = Math.max(rect.x, bounds.x);
+    const y = Math.max(rect.y, bounds.y);
+    const right = Math.min(rect.x + rect.width, bounds.x + bounds.w);
+    const bottom = Math.min(rect.y + rect.height, bounds.y + bounds.h);
 
     if (right <= x || bottom <= y) return null;
 

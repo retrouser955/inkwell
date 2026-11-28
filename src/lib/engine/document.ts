@@ -12,6 +12,7 @@ import {
 import type { CompositeBuffers } from "./renderer";
 import { Selection } from "./selection/selection";
 import type { SelectMode, SelectionSource } from "./selection/selection";
+import type { SelectionPreview } from "./selection/selectTool";
 
 export type { BlendMode, Layer } from "./layer";
 export type {
@@ -68,10 +69,15 @@ export class Document {
   activeLayerId: string;
   readonly strokeCanvas: OffscreenCanvas;
   readonly grainedStrokeCanvas: OffscreenCanvas;
+  /** Raw stroke buffer with the selection mask applied, when needed. */
+  readonly clippedStrokeCanvas: OffscreenCanvas;
   /** Document-sized alpha mask plus its cached bounds and outline. */
   readonly selection: Selection;
+  /** Transient drag shape for the select tool; never part of the document. */
+  selectionPreview: SelectionPreview | null = null;
   strokeActive = false;
   strokeGrained = false;
+  strokeClipped = false;
   strokeOpacity = 1;
   strokeErases = false;
 
@@ -91,6 +97,7 @@ export class Document {
     this.height = height;
     this.strokeCanvas = new OffscreenCanvas(width, height);
     this.grainedStrokeCanvas = new OffscreenCanvas(width, height);
+    this.clippedStrokeCanvas = new OffscreenCanvas(width, height);
     this.selection = new Selection(width, height, () => this.emitChange());
 
     if (init) {
@@ -153,6 +160,8 @@ export class Document {
 
     this.strokeActive = false;
     this.strokeGrained = false;
+    this.strokeClipped = false;
+    this.selectionPreview = null;
     this.strokeOpacity = 1;
     this.strokeErases = false;
 
@@ -172,6 +181,8 @@ export class Document {
     this.strokeCanvas.height = 1;
     this.grainedStrokeCanvas.width = 1;
     this.grainedStrokeCanvas.height = 1;
+    this.clippedStrokeCanvas.width = 1;
+    this.clippedStrokeCanvas.height = 1;
 
     if (this.flipCanvas) {
       this.flipCanvas.width = 1;
