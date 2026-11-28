@@ -166,6 +166,10 @@ yarn build
 `yarn run check` is used because Yarn 1 reserves `yarn check` for its own
 lockfile integrity command.
 
+## AI Disclaimer
+
+I had leftover opencode go credits so this was a project I created as an experiment. The architecture of the app was planned, overviewed and checked by me.
+
 ## Decisions
 
 - The initial view fits the whole opened document with 48 px padding.
