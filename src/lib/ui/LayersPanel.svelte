@@ -142,7 +142,7 @@
 
     const rowRect = row.getBoundingClientRect();
     const panelRect = panel.getBoundingClientRect();
-    const menuHeight = 9 * 34 + 20;
+    const menuHeight = 10 * 34 + 20;
 
     let top = rowRect.bottom - panelRect.top + 6;
     if (top + menuHeight > panelRect.height) {
@@ -204,6 +204,15 @@
     if (!layers.clearLayer(layer.id)) {
       onNotice("This layer can't be cleared");
     }
+  }
+
+  function flipLayer(layer: LayerInfo, axis: "h" | "v"): void {
+    closeMenu();
+    if (layer.locked) {
+      onNotice("Layer is locked");
+      return;
+    }
+    layers.flipLayer(layer.id, axis);
   }
 
   function mergeDown(layer: LayerInfo): void {
@@ -583,6 +592,22 @@
         onclick={() => clearLayer(menuLayer)}
       >
         Clear
+      </button>
+      <button
+        type="button"
+        class="menu-item"
+        role="menuitem"
+        onclick={() => flipLayer(menuLayer, "h")}
+      >
+        Flip Horizontal
+      </button>
+      <button
+        type="button"
+        class="menu-item"
+        role="menuitem"
+        onclick={() => flipLayer(menuLayer, "v")}
+      >
+        Flip Vertical
       </button>
       <button
         type="button"

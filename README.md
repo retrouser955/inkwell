@@ -25,6 +25,8 @@ Android tablets.
   pixels.
 - Undoable layer operations: add, delete, duplicate, reorder, property change,
   clear, and merge down, capped at 20 layers.
+- Undoable pixel flips for the whole canvas or a single layer, from the top bar,
+  the layer menu, and Ctrl/Cmd+Shift+H / Ctrl/Cmd+Shift+V.
 - Layer compositing with opacity, blend modes, visibility, and clipping, cached
   in a document-sized canvas so pan, zoom, and rotation redraw the cache.
 - In-progress strokes preview through the active layer's opacity, blend mode,
@@ -61,8 +63,11 @@ Android tablets.
   project id, and opens it without overwriting anything.
 - A dev-only layer undo self-test that checks every layer operation, undo, and
   redo against layer state and pixel hashes.
-- Minimal UI: translucent top bar (brush/eraser, undo, redo, color), vertical
-  size and opacity sliders, HSV color picker, and a brush-size cursor.
+- A dev-only flip self-test that checks exact mirrored pixel positions, double
+  flips, undo/redo, and stroke/flip ordering.
+- Minimal UI: translucent top bar (brush/eraser, undo, redo, canvas flips,
+  color), vertical size and opacity sliders, HSV color picker, and a brush-size
+  cursor.
 - Pen and mouse drawing; touch gestures for pan, pinch zoom, rotate,
   two-finger tap undo, and three-finger tap redo.
 
@@ -474,3 +479,24 @@ lockfile integrity command.
   an unsigned release APK exactly as before. This checkout's keystore is
   `%USERPROFILE%\inkwell-upload.jks` (alias `upload`); keep that file backed up
   because future updates must be signed with the same key.
+- Flips change pixels, never the viewport. Horizontal uses
+  `translate(width, 0) scale(-1, 1)` and vertical uses
+  `translate(0, height) scale(1, -1)`; each layer is copied into one reusable
+  document-sized temp canvas with `imageSmoothingEnabled = false`, cleared, and
+  drawn back at identity. Every touched layer bumps `dirtyVersion`.
+- Each flip pushes exactly one history entry with `bytes: 0`. `undo()` and
+  `redo()` rerun the same flip on the captured layer ids, so a flip is its own
+  inverse and deleted layers are skipped safely.
+- `flipDocument` applies to every layer regardless of lock so the artwork stays
+  aligned. `flipLayer` refuses a locked layer with the "Layer is locked" toast.
+  Both ignore calls while a stroke is active.
+- No view-flip (`flipX`/`flipY`) existed in `Viewport`, so there was nothing to
+  remove and the viewport remains unmirrored.
+- The top bar shows separate flip buttons with dashed-axis icons (44 px hit
+  targets). The layer row menu has Flip Horizontal and Flip Vertical for one
+  layer. Ctrl/Cmd+Shift+H and Ctrl/Cmd+Shift+V flip the canvas and show the
+  "Canvas flipped" toast.
+- The flip self-test builds two-layer asymmetric 64x48 documents, then checks
+  FNV hashes for double flips, moves a single pixel to `(width - 1 - x, y)` and
+  `(x, height - 1 - y)`, and interleaves a `StrokeEntry` before and after a flip
+  to prove undo and redo restore the right orientation.

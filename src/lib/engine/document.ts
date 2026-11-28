@@ -8,6 +8,8 @@ import type { BlendMode, Layer } from "./layer";
 
 export type { BlendMode, Layer } from "./layer";
 
+export type FlipAxis = "h" | "v";
+
 export type LayerProperties = Partial<
   Pick<
     Layer,
@@ -61,6 +63,8 @@ export class Document {
   private nextLayerId = 0;
   private nextLayerNumber = 1;
   private disposed = false;
+  /** Document-sized scratch buffer shared by every flip. */
+  private flipCanvas: OffscreenCanvas | null = null;
 
   constructor(width = 2048, height = 2048, init?: DocumentInit) {
     this.width = width;
@@ -145,6 +149,12 @@ export class Document {
     this.strokeCanvas.height = 1;
     this.grainedStrokeCanvas.width = 1;
     this.grainedStrokeCanvas.height = 1;
+
+    if (this.flipCanvas) {
+      this.flipCanvas.width = 1;
+      this.flipCanvas.height = 1;
+      this.flipCanvas = null;
+    }
   }
 
   /** Subscribes to layer and pixel changes. Returns an unsubscribe function. */
@@ -382,6 +392,52 @@ export class Document {
     return true;
   }
 
+  /**
+   * Mirrors the pixels of every layer as one undoable step. Locks do not block
+   * a canvas flip: the whole artwork must stay aligned.
+   */
+  flipDocument(axis: FlipAxis): boolean {
+    if (this.strokeActive) return false;
+
+    const ids = this.layers.map((layer) => layer.id);
+    if (ids.length === 0 || !this.flipLayers(ids, axis)) return false;
+
+    this.pushHistory(
+      new DocumentEditEntry(
+        "Flip Canvas",
+        0,
+        () => this.flipLayers(ids, axis),
+        () => this.flipLayers(ids, axis),
+      ),
+    );
+
+    this.emitChange();
+    return true;
+  }
+
+  /** Mirrors one layer. Locked layers refuse the change. */
+  flipLayer(id: string, axis: FlipAxis): boolean {
+    if (this.strokeActive) return false;
+
+    const layer = this.getLayer(id);
+    if (!layer || layer.locked) return false;
+    if (!this.ensureFlipCanvas()) return false;
+
+    this.flipLayerPixels(layer, axis);
+
+    this.pushHistory(
+      new DocumentEditEntry(
+        "Flip Layer",
+        0,
+        () => this.flipLayerById(id, axis),
+        () => this.flipLayerById(id, axis),
+      ),
+    );
+
+    this.emitChange();
+    return true;
+  }
+
   /** Merges a layer into the one below it, keeping the merged result undoable. */
   mergeDown(id: string): boolean {
     if (this.layers.length <= 1) return false;
@@ -518,6 +574,62 @@ export class Document {
 
   private layerBytes(): number {
     return this.width * this.height * CANVAS_BYTES_PER_PIXEL;
+  }
+
+  private ensureFlipCanvas(): boolean {
+    if (this.flipCanvas) return true;
+    this.flipCanvas = new OffscreenCanvas(this.width, this.height);
+    return true;
+  }
+
+  private flipLayers(ids: readonly string[], axis: FlipAxis): boolean {
+    if (!this.ensureFlipCanvas()) return false;
+
+    for (const id of ids) {
+      this.flipLayerById(id, axis);
+    }
+    return true;
+  }
+
+  private flipLayerById(id: string, axis: FlipAxis): void {
+    const layer = this.getLayer(id);
+    if (layer) this.flipLayerPixels(layer, axis);
+  }
+
+  private flipLayerPixels(layer: Layer, axis: FlipAxis): void {
+    const temp = this.flipCanvas;
+    if (!temp) return;
+
+    const tempContext = temp.getContext("2d");
+    const context = layer.canvas.getContext("2d");
+    if (!tempContext || !context) return;
+
+    tempContext.save();
+    tempContext.setTransform(1, 0, 0, 1, 0, 0);
+    tempContext.globalAlpha = 1;
+    tempContext.globalCompositeOperation = "source-over";
+    tempContext.imageSmoothingEnabled = false;
+    tempContext.clearRect(0, 0, this.width, this.height);
+    if (axis === "h") {
+      tempContext.translate(this.width, 0);
+      tempContext.scale(-1, 1);
+    } else {
+      tempContext.translate(0, this.height);
+      tempContext.scale(1, -1);
+    }
+    tempContext.drawImage(layer.canvas, 0, 0);
+    tempContext.restore();
+
+    context.save();
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.globalAlpha = 1;
+    context.globalCompositeOperation = "source-over";
+    context.imageSmoothingEnabled = false;
+    context.clearRect(0, 0, this.width, this.height);
+    context.drawImage(temp, 0, 0);
+    context.restore();
+
+    markLayerDirty(layer);
   }
 
   private pushHistory(entry: HistoryEntry): void {

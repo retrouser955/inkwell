@@ -116,6 +116,14 @@ export class LayerState {
     return this.document?.mergeDown(id) ?? false;
   }
 
+  flipDocument(axis: "h" | "v"): boolean {
+    return this.document?.flipDocument(axis) ?? false;
+  }
+
+  flipLayer(id: string, axis: "h" | "v"): boolean {
+    return this.document?.flipLayer(id, axis) ?? false;
+  }
+
   /** Remembers the opacity so the slider can push one history entry on release. */
   beginOpacityPreview(id: string): void {
     const layer = this.layers.find((info) => info.id === id);

@@ -84,3 +84,13 @@ Vector tools, text, animation, cloud, accounts, mobile.
   matches document size, layer count <= 20) before replacing the open document.
 - Android: use app data directories only unless a prompt says otherwise. Check
   current Tauri 2 plugin docs for Android behavior before using a plugin API.
+
+## Flip rules
+- Flipping changes pixels and is a history entry. The view/viewport is never
+  mirrored.
+- Flip methods live on Document. UI calls them, never touches layer canvases.
+- A flip is its own inverse: undo() and redo() both rerun the same flip.
+  bytes = 0.
+- Reuse one document-sized temp canvas for flipping. Never allocate per call.
+- Bump layer.dirtyVersion on every layer touched.
+- Ignore flip requests while a stroke is in progress.

@@ -341,6 +341,10 @@
     if (!layers.clearLayer(layer.id)) showToast("Layer is locked");
   };
 
+  const flipCanvasShortcut = (axis: "h" | "v") => {
+    if (layers.flipDocument(axis)) showToast("Canvas flipped");
+  };
+
   $effect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target;
@@ -380,6 +384,12 @@
       } else if (key === "e" && !event.shiftKey) {
         event.preventDefault();
         mergeLayerShortcut();
+      } else if (key === "h" && event.shiftKey) {
+        event.preventDefault();
+        flipCanvasShortcut("h");
+      } else if (key === "v" && event.shiftKey) {
+        event.preventDefault();
+        flipCanvasShortcut("v");
       }
     };
 
@@ -401,6 +411,11 @@
           "$lib/dev/projectSelfTest"
         );
         await runProjectSelfTest();
+
+        const { runFlipSelfTest } = await import(
+          "$lib/dev/flipSelfTest"
+        );
+        runFlipSelfTest();
       })().catch((error: unknown) => {
         console.error("[self-test]", error);
       });

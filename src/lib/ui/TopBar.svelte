@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tools } from "$lib/state/tools.svelte";
   import { project } from "$lib/state/project.svelte";
+  import { layers } from "$lib/state/layers.svelte";
   import type { ImageBackground } from "$lib/engine/export";
   import BrushPicker from "./BrushPicker.svelte";
   import ColorPicker from "./ColorPicker.svelte";
@@ -39,6 +40,10 @@
   let brushOpen = $state(false);
   let layersOpen = $state(false);
   let barElement = $state<HTMLElement | null>(null);
+
+  function flipCanvas(axis: "h" | "v"): void {
+    if (layers.flipDocument(axis)) onNotice("Canvas flipped");
+  }
 
   $effect(() => {
     if (!colorOpen && !brushOpen && !layersOpen) return;
@@ -200,6 +205,34 @@
     <svg viewBox="0 0 24 24" aria-hidden="true">
       <path d="M15 7l5 5-5 5"></path>
       <path d="M20 12h-9a5 5 0 0 0 0 10h2"></path>
+    </svg>
+  </button>
+
+  <button
+    type="button"
+    class="icon-button"
+    aria-label="Flip canvas horizontally"
+    title="Flip canvas horizontally (Ctrl+Shift+H)"
+    onclick={() => flipCanvas("h")}
+  >
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M9 6L4 12l5 6z"></path>
+      <path d="M15 6l5 6-5 6z"></path>
+      <line x1="12" y1="3" x2="12" y2="21" stroke-dasharray="2.5 2.5"></line>
+    </svg>
+  </button>
+
+  <button
+    type="button"
+    class="icon-button"
+    aria-label="Flip canvas vertically"
+    title="Flip canvas vertically (Ctrl+Shift+V)"
+    onclick={() => flipCanvas("v")}
+  >
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M6 9l6-5 6 5z"></path>
+      <path d="M6 15l6 5 6-5z"></path>
+      <line x1="3" y1="12" x2="21" y2="12" stroke-dasharray="2.5 2.5"></line>
     </svg>
   </button>
 
