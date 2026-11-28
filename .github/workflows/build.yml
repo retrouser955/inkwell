@@ -133,9 +133,11 @@ jobs:
       - name: Install Android SDK packages
         run: |
           yes | sdkmanager --licenses > /dev/null
+          # API 37 is published as a minor-versioned package: "platforms;android-37"
+          # does not exist, the base platform is "platforms;android-37.0".
           sdkmanager --install \
             "platform-tools" \
-            "platforms;android-37" \
+            "platforms;android-37.0" \
             "build-tools;37.0.0" \
             "ndk;27.2.12479018"
 

@@ -121,8 +121,8 @@ Android tablets.
 - Node.js and Yarn
 - Rust (stable) with the Tauri prerequisites for your platform
 - For Android: Android Studio or the Android SDK command-line tools, Android
-  SDK Platform 37, build-tools 37.0.0, NDK r27, and a JDK 17+ with `JAVA_HOME`,
-  `ANDROID_HOME`, and `NDK_HOME` set
+  SDK Platform 37.0 (`platforms;android-37.0`), build-tools 37.0.0, NDK r27, and
+  a JDK 17+ with `JAVA_HOME`, `ANDROID_HOME`, and `NDK_HOME` set
 
 ## Run on desktop
 

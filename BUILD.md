@@ -159,7 +159,8 @@ build.
 - Android Studio (recommended, includes the SDK manager, `adb`, and a JDK), or
   the Android command-line tools.
 - SDK components:
-  - Android SDK Platform 37
+  - Android SDK Platform 37.0 (the `sdkmanager` package is
+    `platforms;android-37.0`; there is no `platforms;android-37` package)
   - Build-Tools 37.0.0
   - NDK r27 (`27.x`)
   - Platform Tools (`adb`)
@@ -330,7 +331,7 @@ uploads the packages as workflow artifacts:
   (`inkwell-windows-x64`, `inkwell-macos-universal`, `inkwell-linux-x64`,
   `inkwell-android`).
 - Toolchain: Node 22, Yarn 1.22.22, Rust stable, JDK 21, Android SDK Platform
-  37, Build-Tools 37.0.0, and NDK 27.2.12479018.
+  37.0, Build-Tools 37.0.0, and NDK 27.2.12479018.
 - Desktop builds are unsigned: no Windows code-signing certificate and no Apple
   Developer ID, so the macOS app is not notarized. SmartScreen and Gatekeeper
   will warn on other machines.
@@ -360,6 +361,11 @@ To reproduce a CI build locally, use the same versions and run
 - **Android build fails creating a symlink on Windows.** Enable Developer Mode.
 - **`NDK not found` or Gradle cannot find the SDK.** Check `NDK_HOME`,
   `ANDROID_HOME`, and `src-tauri/gen/android/local.properties`.
+- **`Failed to find package 'platforms;android-37'`.** API 37 is a
+  minor-versioned SDK release; the package is `platforms;android-37.0`. Install
+  that package instead (`sdkmanager "platforms;android-37.0"`). AGP 9.1.1 or
+  newer resolves `compileSdk = 37` against the `android-37.0` platform
+  directory.
 - **`Unsupported class file major version`.** The JDK is too old; install JDK
   17+ (Android Studio's JBR) and point `JAVA_HOME` at it.
 - **Release APK is `-unsigned.apk`.** Configure signing (above) or build with
