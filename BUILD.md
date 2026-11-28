@@ -313,6 +313,36 @@ Bundle / APK**.
 
 ---
 
+## Continuous integration
+
+`.github/workflows/build.yml` builds every target on GitHub Actions and
+uploads the packages as workflow artifacts:
+
+| Job | Runner | Artifacts |
+| --- | --- | --- |
+| Desktop (`windows-x64`) | `windows-latest` | MSI and NSIS installers |
+| Desktop (`macos-universal`) | `macos-latest` | Universal `.app` and `.dmg` (arm64 + x64) |
+| Desktop (`linux-x64`) | `ubuntu-22.04` | `.deb`, `.rpm`, and `.AppImage` |
+| Android | `ubuntu-latest` | Debug or signed release APK, plus AAB when signed |
+
+- Triggers: pushes to `master`, pushes of `v*` tags, and manual
+  `workflow_dispatch` runs. Download the results from the run summary
+  (`inkwell-windows-x64`, `inkwell-macos-universal`, `inkwell-linux-x64`,
+  `inkwell-android`).
+- Toolchain: Node 22, Yarn 1.22.22, Rust stable, JDK 21, Android SDK Platform
+  37, Build-Tools 37.0.0, and NDK 27.2.12479018.
+- Desktop builds are unsigned: no Windows code-signing certificate and no Apple
+  Developer ID, so the macOS app is not notarized. SmartScreen and Gatekeeper
+  will warn on other machines.
+- Android signing is optional. Add the repository secrets
+  `ANDROID_KEYSTORE_BASE64` (base64 of the upload keystore),
+  `ANDROID_KEYSTORE_PASSWORD`, and `ANDROID_KEY_ALIAS`. The workflow then writes
+  `keystore.properties` and builds a signed release APK and AAB. Without those
+  secrets it builds a debug APK, which installs with the standard debug key.
+
+To reproduce a CI build locally, use the same versions and run
+`yarn install --frozen-lockfile` before `yarn tauri build`.
+
 ## Clean rebuilds
 
 - Frontend only: delete `build/` and `.svelte-kit/`, then rerun

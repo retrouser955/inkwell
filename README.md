@@ -802,3 +802,10 @@ lockfile integrity command.
   The performance check warms filter/tip paths, then logs select-all, invert,
   feather(30), outline, and an 80 px stroke on a 4096 document against the
   150 ms budget.
+- CI is one GitHub Actions workflow (`.github/workflows/build.yml`) on pushes to
+  `master`, `v*` tags, and manual dispatch. It publishes workflow artifacts rather
+  than GitHub Releases. Desktop builds are unsigned, and macOS ships as a
+  universal (arm64 + x64) app and dmg.
+- Android CI signs a release APK/AAB only when the keystore secrets exist
+  (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`);
+  otherwise it builds a debug APK so every run has an installable package.
