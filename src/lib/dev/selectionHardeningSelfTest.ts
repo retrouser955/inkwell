@@ -2,6 +2,9 @@ import { Document } from "$lib/engine/document";
 import { History } from "$lib/engine/history";
 import { BrushEngine } from "$lib/engine/brush";
 import { getBrushPreset } from "$lib/engine/brushes/presets";
+import { Viewport } from "$lib/engine/viewport";
+import { TransformTool } from "$lib/engine/selection/transform";
+import type { TransformFrame } from "$lib/engine/selection/transform";
 import type { Selection } from "$lib/engine/selection/selection";
 
 const PREFIX = "[selection hardening self-test]";
@@ -131,6 +134,7 @@ export function runSelectionHardeningSelfTest(): SelfTestResult {
   checkRefusals(report);
   checkMissingLayerCancel(report);
   checkTransformClamp(report);
+  checkFlippedRotation(report);
   checkDocumentSwitch(report);
   checkMemoryCycles(report);
 
@@ -318,6 +322,76 @@ function checkTransformClamp(
     "transform commit leaves layer sizes unchanged",
   );
   document.dispose();
+}
+
+function checkFlippedRotation(
+  report: (ok: boolean, label: string) => void,
+): void {
+  for (const axis of ["none", "h", "v"] as const) {
+    const document = new Document(TEST_SIZE, TEST_SIZE);
+    new History(document, () => {});
+    paint(document, "#4488aa", 20, 20, 40, 30);
+    selectRect(document, 24, 24, 32, 24);
+
+    if (!document.beginTransform()) {
+      report(false, `${axis} flip rotation setup`);
+      document.dispose();
+      continue;
+    }
+
+    const viewport = new Viewport();
+    viewport.fit(TEST_SIZE, TEST_SIZE, 400, 400, 20);
+    const tool = new TransformTool(document, viewport, () => {});
+    if (axis !== "none") tool.flip(axis);
+
+    const floating = document.floatingSelection;
+    if (!floating) {
+      report(false, `${axis} flip rotation floating selection`);
+      document.dispose();
+      continue;
+    }
+
+    floating.frame.update(floating, viewport);
+    const before = rotateHandleAngle(floating.frame);
+    const startX = floating.frame.rotateX;
+    const startY = floating.frame.rotateY;
+    const centerX = floating.frame.centerX;
+    const centerY = floating.frame.centerY;
+    const radius = Math.hypot(startX - centerX, startY - centerY);
+
+    const grabbed = tool.begin(startX, startY);
+    const drag = (30 * Math.PI) / 180;
+    const endAngle = Math.atan2(startY - centerY, startX - centerX) + drag;
+    tool.move(
+      centerX + Math.cos(endAngle) * radius,
+      centerY + Math.sin(endAngle) * radius,
+    );
+    tool.endDrag();
+
+    floating.frame.update(floating, viewport);
+    const turned = normalizeAngle(rotateHandleAngle(floating.frame) - before);
+    const degrees = ((turned * 180) / Math.PI).toFixed(1);
+    report(
+      grabbed && Math.abs(turned - drag) < 0.02,
+      `${axis} flip: a clockwise drag turns the box clockwise (${degrees}°)`,
+    );
+    document.cancelTransform();
+    document.dispose();
+  }
+}
+
+function rotateHandleAngle(frame: TransformFrame): number {
+  return Math.atan2(
+    frame.rotateY - frame.centerY,
+    frame.rotateX - frame.centerX,
+  );
+}
+
+function normalizeAngle(angle: number): number {
+  let value = angle;
+  while (value > Math.PI) value -= Math.PI * 2;
+  while (value < -Math.PI) value += Math.PI * 2;
+  return value;
 }
 
 function checkDocumentSwitch(

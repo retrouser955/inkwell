@@ -644,6 +644,11 @@ export class TransformTool {
     }
 
     const start = this.startMatrix;
+    // A mirrored (flipped) transform has a negative determinant, which makes a
+    // positive local rotation turn the other way on screen. Negate the
+    // screen-space delta so the box keeps following the pointer.
+    if (start.a * start.d - start.b * start.c < 0) delta = -delta;
+
     const startA = start.a;
     const startB = start.b;
     const startC = start.c;

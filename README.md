@@ -739,6 +739,13 @@ I had leftover opencode go credits so this was a project I created as an experim
   current pointer, so updates allocate nothing and never push history. Corner
   scaling is uniform by default; Snap rounds rotation deltas to 15-degree
   steps. Arrow keys move 1 document pixel, or 10 with Shift.
+- A rotated delta is a screen-space angle, but the matrix applies it in the
+  floating canvas's local frame. When the matrix is mirrored (det < 0 after
+  Flip H/V), a positive local rotation turns the other way on screen, so
+  `applyRotation` negates the delta in that case and the box keeps following
+  the pointer. The selection hardening self-test drags the rotate handle by
+  30 degrees for no flip, Flip H, and Flip V and checks the box turns with the
+  pointer every time.
 - Commit draws the floating canvas through the matrix (with `source-atop` on
   alpha-locked layers), rebuilds the mask from the cropped old mask through the
   same matrix, rescans its bounds, and pushes one entry containing layer and
@@ -810,7 +817,9 @@ I had leftover opencode go credits so this was a project I created as an experim
   confirm `cancelTransform` is safe with a missing layer. Document disposal
   shrinks the selection mask, scratch canvas, feather canvases, and floating
   canvas to 1x1 and clears floating/selection state; the page commits before
-  switching documents.
+  switching documents. It also drags the rotate handle clockwise by 30 degrees
+  with no flip, Flip H, and Flip V, and requires the box's handle to turn
+  clockwise by the same amount in all three cases.
 - Memory checks repeat deselect/select/begin/cancel cycles on a 512 document
   and require the mask and scratch canvas identities to stay stable, every
   floating canvas to be shrunk to 1x1, and heap growth to remain under 32 MiB.
