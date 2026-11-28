@@ -5,10 +5,25 @@ import {
   markLayerDirty,
 } from "./layer";
 import type { BlendMode, Layer } from "./layer";
+import {
+  compositeDocument,
+  createCompositeBuffers,
+} from "./renderer";
+import type { CompositeBuffers } from "./renderer";
+import { Selection } from "./selection/selection";
+import type { SelectMode, SelectionSource } from "./selection/selection";
 
 export type { BlendMode, Layer } from "./layer";
+export type {
+  SelectMode,
+  SelectionBounds,
+  SelectionSource,
+} from "./selection/selection";
 
 export type FlipAxis = "h" | "v";
+
+/** Which pixels the magic wand samples. */
+export type WandSample = "layer" | "composite";
 
 export type LayerProperties = Partial<
   Pick<
@@ -53,6 +68,8 @@ export class Document {
   activeLayerId: string;
   readonly strokeCanvas: OffscreenCanvas;
   readonly grainedStrokeCanvas: OffscreenCanvas;
+  /** Document-sized alpha mask plus its cached bounds and outline. */
+  readonly selection: Selection;
   strokeActive = false;
   strokeGrained = false;
   strokeOpacity = 1;
@@ -65,12 +82,16 @@ export class Document {
   private disposed = false;
   /** Document-sized scratch buffer shared by every flip. */
   private flipCanvas: OffscreenCanvas | null = null;
+  /** Reused target and buffers for composite magic-wand sampling. */
+  private wandCanvas: OffscreenCanvas | null = null;
+  private wandBuffers: CompositeBuffers | null = null;
 
   constructor(width = 2048, height = 2048, init?: DocumentInit) {
     this.width = width;
     this.height = height;
     this.strokeCanvas = new OffscreenCanvas(width, height);
     this.grainedStrokeCanvas = new OffscreenCanvas(width, height);
+    this.selection = new Selection(width, height, () => this.emitChange());
 
     if (init) {
       if (init.layers.length === 0) {
@@ -119,6 +140,7 @@ export class Document {
 
   attachHistory(history: History): void {
     this.history = history;
+    this.selection.attachHistory(history);
   }
 
   /**
@@ -136,6 +158,7 @@ export class Document {
 
     this.changeListeners.clear();
     this.history = null;
+    this.selection.dispose();
 
     for (const layer of this.layers) {
       layer.canvas.width = 1;
@@ -154,6 +177,22 @@ export class Document {
       this.flipCanvas.width = 1;
       this.flipCanvas.height = 1;
       this.flipCanvas = null;
+    }
+
+    if (this.wandCanvas) {
+      this.wandCanvas.width = 1;
+      this.wandCanvas.height = 1;
+      this.wandCanvas = null;
+    }
+
+    if (this.wandBuffers) {
+      this.wandBuffers.group.width = 1;
+      this.wandBuffers.group.height = 1;
+      this.wandBuffers.clip.width = 1;
+      this.wandBuffers.clip.height = 1;
+      this.wandBuffers.layer.width = 1;
+      this.wandBuffers.layer.height = 1;
+      this.wandBuffers = null;
     }
   }
 
@@ -438,6 +477,60 @@ export class Document {
     return true;
   }
 
+  selectAll(): boolean {
+    return this.selection.selectAll();
+  }
+
+  deselect(): boolean {
+    return this.selection.deselect();
+  }
+
+  invertSelection(): boolean {
+    return this.selection.invert();
+  }
+
+  featherSelection(radiusPx: number): boolean {
+    return this.selection.feather(radiusPx);
+  }
+
+  applySelectionShape(
+    draw: (context: OffscreenCanvasRenderingContext2D) => void,
+    mode: SelectMode = "replace",
+  ): boolean {
+    return this.selection.applyShape(draw, mode);
+  }
+
+  /**
+   * Magic wand on the active layer or the flattened visible composite.
+   * `contiguous` limits the fill to the connected region under the seed.
+   */
+  magicWand(
+    x: number,
+    y: number,
+    tolerance: number,
+    contiguous: boolean,
+    mode: SelectMode = "replace",
+    sample: WandSample = "layer",
+  ): boolean {
+    let source: SelectionSource;
+    if (sample === "composite") {
+      const composite = this.compositeSource();
+      if (!composite) return false;
+      source = composite;
+    } else {
+      source = this.activeLayer.canvas;
+    }
+
+    return this.selection.floodSelect(
+      source,
+      x,
+      y,
+      tolerance,
+      contiguous,
+      mode,
+    );
+  }
+
   /** Merges a layer into the one below it, keeping the merged result undoable. */
   mergeDown(id: string): boolean {
     if (this.layers.length <= 1) return false;
@@ -582,12 +675,40 @@ export class Document {
     return true;
   }
 
+  /**
+   * Flattens visible layers into a reused document-sized canvas for magic
+   * wand sampling. Recomposited on every call so the wand never reads stale
+   * pixels.
+   */
+  private compositeSource(): OffscreenCanvas | null {
+    if (
+      !this.wandCanvas ||
+      !this.wandBuffers ||
+      this.wandCanvas.width !== this.width ||
+      this.wandCanvas.height !== this.height
+    ) {
+      this.wandCanvas = new OffscreenCanvas(this.width, this.height);
+      this.wandBuffers = createCompositeBuffers(this.width, this.height);
+    }
+
+    const context = this.wandCanvas.getContext("2d");
+    const buffers = this.wandBuffers;
+    if (!context || !buffers) return null;
+
+    compositeDocument(this, context, buffers);
+    return this.wandCanvas;
+  }
+
   private flipLayers(ids: readonly string[], axis: FlipAxis): boolean {
     if (!this.ensureFlipCanvas()) return false;
 
     for (const id of ids) {
       this.flipLayerById(id, axis);
     }
+
+    // Pixels and the selection mask must mirror together, inside the same
+    // history entry, so later clipped tools stay aligned.
+    this.selection.flip(axis, false);
     return true;
   }
 

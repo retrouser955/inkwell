@@ -87,6 +87,11 @@ Android tablets.
   mode at four amounts and checks jitter reduction, catch-up accuracy, buffer
   reuse, and duplicate/NaN handling, plus an integration check that a stabilized
   stroke undoes to the exact pixels.
+- A document-sized selection mask with replace/add/subtract/intersect combine
+  modes, select all, deselect, invert, feather, a tolerance/contiguous magic
+  wand (active layer or flattened composite), a cached marching-squares
+  outline, and undoable snapshots of only the changed bounds. Canvas flips
+  mirror the selection along with the pixels.
 
 ## Requirements
 
@@ -607,3 +612,35 @@ lockfile integrity command.
   constant corner-cutting lag of smooth/rope so it measures noise only.
   "End-point error" is the distance from the final output to the last raw
   sample. It runs on an isolated stabilizer from `?selftest` or F3.
+- Selection lives in `src/lib/engine/selection/selection.ts`; `Document` owns
+  one as `document.selection`, sized to the document. The mask is an
+  OffscreenCanvas where only alpha is meaningful (0 unselected, 255 selected).
+  White RGB keeps the mask readable while debugging.
+- Combine modes draw a white antialiased shape into one reused document-sized
+  scratch canvas, then apply `source-over` (add), `destination-out` (subtract),
+  or `destination-in` (intersect). Replace clears the mask before copying.
+- Bounds are found by scanning alpha > 0 over the union of the previous bounds
+  and the new shape's bounds. Shape bounds come from scanning the scratch
+  canvas, so callers pass only a draw callback and never geometry.
+- Each selection mutation takes `record = true`. Entries store the before/after
+  `ImageData` of only the changed region plus both bounds; undo and redo restore
+  the region and bounds and bump `version`. `flipDocument` calls the mask flip
+  with `record: false` so the pixel flip and selection flip share one entry.
+  Flipping an empty selection is a no-op and adds no bytes.
+- Feather uses `ctx.filter = 'blur(Npx)'` only after a 3x3 probe confirms the
+  engine really spreads alpha; otherwise it runs a separable two-pass box blur
+  on the alpha channel and rewrites RGB to white.
+- The magic wand reads the source with `getImageData`, then uses an iterative
+  scanline fill with reusable visited, result, image, and span buffers. Colors
+  compare by the largest channel difference including alpha, with tolerance
+  clamped to 0..255. Non-contiguous mode scans every pixel instead of filling.
+  Document-level samples are the active layer or a freshly flattened visible
+  composite.
+- Outline tracing is a marching-squares pass over a one-pixel-padded alpha grid,
+  so a solid rectangle still yields a closed contour at the mask edge. Segments
+  are cached by `version`; regions wider or taller than 4096 trace a
+  half-resolution copy and scale coordinates back by 2.
+- The selection self-test runs last on `?selftest` or F3. It checks combine
+  modes by mask hash through undo/redo, tight and enlarged bounds, wand
+  tolerance 0/40, contiguous islands, composite sampling, outline closure and
+  caching, feather edges, and selection mirroring during document flips.

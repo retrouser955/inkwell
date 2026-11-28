@@ -494,6 +494,11 @@
           "$lib/dev/stabilizedStrokeSelfTest"
         );
         runStabilizedStrokeSelfTest();
+
+        const { runSelectionSelfTest } = await import(
+          "$lib/dev/selectionSelfTest"
+        );
+        runSelectionSelfTest();
       })().catch((error: unknown) => {
         console.error("[self-test]", error);
       });
