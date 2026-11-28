@@ -16,6 +16,10 @@ import type {
 } from "$lib/engine/stabilizer";
 
 const STORAGE_KEY = "inkwell.stabilization";
+const SIZES_KEY = "inkwell.brushSizes";
+
+const MIN_SIZE = 1;
+const MAX_SIZE = 256;
 
 interface StoredStabilization {
   /** Per-brush overrides keyed by brush id. */
@@ -62,13 +66,19 @@ function parseSettings(value: unknown): StabilizerSettings | null {
   };
 }
 
+function clampSize(value: number): number {
+  if (!Number.isFinite(value)) return MIN_SIZE;
+  return value < MIN_SIZE ? MIN_SIZE : value > MAX_SIZE ? MAX_SIZE : value;
+}
+
 const defaultBrush = getBrushPreset(DEFAULT_BRUSH_ID);
 
 export class ToolState {
   tool = $state<BrushMode | "select" | "transform">("brush");
   color = $state("#1a1a1a");
   activeBrushId = $state(DEFAULT_BRUSH_ID);
-  size = $state(defaultBrush.size.default);
+  /** Brush size in document pixels, remembered per brush and persisted. */
+  private sizeValue = $state(defaultBrush.size.default);
   opacity = $state(defaultBrush.opacity.default);
   selectShape = $state<SelectShape>("rect");
   selectMode = $state<SelectMode>("replace");
@@ -82,6 +92,8 @@ export class ToolState {
   /** Persisted overrides for every brush the user has edited, by brush id. */
   private readonly stabilizationByBrush: Record<string, StabilizerSettings> =
     {};
+  /** Persisted sizes for every brush the user has resized, by brush id. */
+  private readonly sizeByBrush: Record<string, number> = {};
   showRope = $state(true);
   lastBrushByCategory = $state<Record<BrushCategory, string>>({
     pen: firstPresetId("pen"),
@@ -105,12 +117,24 @@ export class ToolState {
     );
   }
 
+  get size(): number {
+    return this.sizeValue;
+  }
+
+  /** Every size change is remembered for the active brush and persisted. */
+  set size(value: number) {
+    const next = clampSize(value);
+    this.sizeValue = next;
+    this.sizeByBrush[this.activeBrushId] = next;
+    this.persistSizes();
+  }
+
   selectBrush(id: string): void {
     const preset = getBrushPreset(id);
 
     this.activeBrushId = preset.id;
     this.lastBrushByCategory[preset.category] = preset.id;
-    this.size = preset.size.default;
+    this.loadBrushSize();
     this.opacity = preset.opacity.default;
     this.loadBrushStabilization();
 
@@ -140,7 +164,7 @@ export class ToolState {
     const preset = getBrushPreset(presetId);
 
     this.activeBrushId = preset.id;
-    this.size = preset.size.default;
+    this.loadBrushSize();
     this.opacity = preset.opacity.default;
     this.loadBrushStabilization();
     this.persist();
@@ -188,7 +212,21 @@ export class ToolState {
     this.stabilizationOverride = stored ? { ...stored } : null;
   }
 
+  /** Restores the active brush's remembered size, or its preset default. */
+  private loadBrushSize(): void {
+    const stored = this.sizeByBrush[this.activeBrushId];
+    this.sizeValue =
+      stored !== undefined
+        ? stored
+        : getBrushPreset(this.activeBrushId).size.default;
+  }
+
   private restore(): void {
+    this.restoreStabilization();
+    this.restoreSizes();
+  }
+
+  private restoreStabilization(): void {
     if (typeof localStorage === "undefined") return;
 
     try {
@@ -220,6 +258,29 @@ export class ToolState {
     }
   }
 
+  private restoreSizes(): void {
+    if (typeof localStorage === "undefined") return;
+
+    try {
+      const text = localStorage.getItem(SIZES_KEY);
+      if (!text) return;
+
+      const parsed: unknown = JSON.parse(text);
+      if (!isRecord(parsed)) return;
+
+      for (const id of Object.keys(parsed)) {
+        const value = parsed[id];
+        if (typeof value === "number" && Number.isFinite(value)) {
+          this.sizeByBrush[id] = clampSize(value);
+        }
+      }
+
+      this.loadBrushSize();
+    } catch {
+      // Ignore missing, blocked, or malformed storage.
+    }
+  }
+
   private persist(): void {
     if (typeof localStorage === "undefined") return;
 
@@ -239,6 +300,16 @@ export class ToolState {
         showRope: this.showRope,
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(value));
+    } catch {
+      // Storage may be full or blocked; the session still works.
+    }
+  }
+
+  private persistSizes(): void {
+    if (typeof localStorage === "undefined") return;
+
+    try {
+      localStorage.setItem(SIZES_KEY, JSON.stringify(this.sizeByBrush));
     } catch {
       // Storage may be full or blocked; the session still works.
     }

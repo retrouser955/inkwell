@@ -346,13 +346,14 @@ I had leftover opencode go credits so this was a project I created as an experim
   real brush engine on a small wavy stroke. Previews use a fixed dark ink and
   are cached per preset after the first panel open. Eraser previews draw a dark
   band with the erased wave showing through.
-- Selecting a preset sets the size and opacity sliders to its defaults, keeps
-  the current color, switches to the brush or eraser tool based on its category,
-  and closes the panel.
+- Selecting a preset loads that brush's remembered size (its preset default the
+  first time), resets opacity to the preset default, keeps the current color,
+  switches to the brush or eraser tool based on its category, and closes the
+  panel.
 - Tool state remembers the last preset per category. The eraser tool restores
   the last eraser preset; switching back to the brush restores the last
-  non-eraser preset. Tool switches also load the recalled preset's size and
-  opacity defaults.
+  non-eraser preset. Tool switches load the recalled preset's remembered size
+  and its opacity default.
 - Clicking outside the top bar or pressing Escape closes the brush panel and
   the color popover.
 - `activeBrushId` in tool state always points at the preset currently used by
@@ -594,6 +595,13 @@ I had leftover opencode go credits so this was a project I created as an experim
   restores it, so no Svelte effect is needed for the initial load.
 - Settings changes persist immediately, including each step of an amount drag.
   The payload is tiny and this keeps the restore path simple.
+- Brush size is remembered per brush id under its own localStorage key
+  `inkwell.brushSizes` as `Record<brushId, size>` clamped to 1..256 and
+  validated on load. `ToolState.size` is a getter/setter over a private `$state`
+  field, so the existing `bind:value` slider writes persist on every step
+  without an extra Svelte effect. `selectBrush`/`selectTool` load the recalled
+  brush's remembered size instead of resetting it to the preset default. Opacity
+  still follows the preset default on every brush switch.
 - The popover writes through `setStabilization(patch)`, which snapshots the
   current effective settings into the active brush's override entry. Reset
   deletes that entry so the preset applies again. The reset button is disabled
