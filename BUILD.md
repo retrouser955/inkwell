@@ -326,10 +326,19 @@ uploads the packages as workflow artifacts:
 | Desktop (`linux-x64`) | `ubuntu-22.04` | `.deb` and `.rpm` |
 | Android | `ubuntu-latest` | Signed release APK and AAB |
 
-- Triggers: pushes to `master`, pushes of `v*` tags, and manual
-  `workflow_dispatch` runs. Download the results from the run summary
-  (`inkwell-windows-x64`, `inkwell-macos-universal`, `inkwell-linux-x64`,
-  `inkwell-android`).
+- Triggers: publishing a GitHub release (`release: published`) and manual
+  `workflow_dispatch` runs. A push to `master` no longer starts a build.
+  Installers are also uploaded as workflow artifacts, so they can be downloaded
+  from the run summary (`inkwell-windows-x64`, `inkwell-macos-universal`,
+  `inkwell-linux-x64`, `inkwell-android`).
+- When the run was started by a release, a final `release` job downloads every
+  artifact and attaches the installers, APK and AAB to that release
+  (`softprops/action-gh-release`). It only runs after all three desktop targets
+  and Android succeed, so a failed target never publishes a partial release.
+  `workflow_dispatch` runs build and upload artifacts only.
+- Release checklist: bump `version` in `src-tauri/tauri.conf.json` and
+  `package.json`, commit, then publish a GitHub release with a `v*` tag on that
+  commit.
 - Toolchain: Node 22, Yarn 1.22.22, Rust stable, JDK 21, Android SDK Platform
   37.0, Build-Tools 37.0.0, and NDK 27.2.12479018.
 - Desktop builds are unsigned: no Windows code-signing certificate and no Apple

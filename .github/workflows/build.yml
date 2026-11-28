@@ -1,17 +1,21 @@
 name: Build
 
 on:
-  push:
-    branches: [master]
-    tags: ["v*"]
+  # Publishing a GitHub release is the only automatic trigger, so a build never
+  # runs (and never burns CI minutes) on a plain push to master. The assets are
+  # attached to that release by the `release` job below.
+  release:
+    types: [published]
   workflow_dispatch:
 
 concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: true
+  group: build-${{ github.event.release.tag_name || github.ref }}
+  # Never cancel a release build halfway through; the partial run would leave
+  # the release without assets.
+  cancel-in-progress: false
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   CARGO_TERM_COLOR: always
@@ -196,3 +200,30 @@ jobs:
             src-tauri/gen/android/app/build/outputs/apk
             src-tauri/gen/android/app/build/outputs/bundle
           if-no-files-found: error
+
+  release:
+    name: Attach assets to release
+    needs: [desktop, android]
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download installers
+        uses: actions/download-artifact@v7
+        with:
+          merge-multiple: true
+          path: release-assets
+
+      - name: Upload to GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.release.tag_name }}
+          files: |
+            release-assets/**/*.exe
+            release-assets/**/*.msi
+            release-assets/**/*.dmg
+            release-assets/**/*.deb
+            release-assets/**/*.rpm
+            release-assets/**/*.apk
+            release-assets/**/*.aab
+          fail_on_unmatched_files: false

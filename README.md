@@ -826,10 +826,12 @@ I had leftover opencode go credits so this was a project I created as an experim
   The performance check warms filter/tip paths, then logs select-all, invert,
   feather(30), outline, and an 80 px stroke on a 4096 document against the
   150 ms budget.
-- CI is one GitHub Actions workflow (`.github/workflows/build.yml`) on pushes to
-  `master`, `v*` tags, and manual dispatch. It publishes workflow artifacts rather
-  than GitHub Releases. Desktop builds are unsigned, and macOS ships as a
-  universal (arm64 + x64) app and dmg.
+- CI is one GitHub Actions workflow (`.github/workflows/build.yml`) that runs
+  when a GitHub release is published, plus manual dispatch. A push to `master`
+  no longer triggers a build. Every target still publishes workflow artifacts,
+  and a final job attaches the installers, APK, and AAB to the published release
+  so downloads live on the Release page. Desktop builds are unsigned, and macOS
+  ships as a universal (arm64 + x64) app and dmg.
 - Android CI always signs a release APK/AAB. It uses the upload keystore when the
   secrets exist (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
   `ANDROID_KEY_ALIAS`); otherwise it generates a throwaway keystore on the
