@@ -1,3 +1,5 @@
+import type { StabilizerSettings } from "../stabilizer";
+
 export type BrushCategory = "pen" | "pencil" | "paint" | "tools" | "eraser";
 
 export type TipKind = "round" | "flat" | "bristle" | "chalk" | "splatter";
@@ -74,7 +76,6 @@ export interface BrushPreset {
   grain: BrushGrain | null;
   /** 0..1. Used by smudge and blur. */
   strength: number;
-  /** 0..1. */
-  smoothing: number;
+  stabilization: StabilizerSettings;
   blend: BrushBlend;
 }

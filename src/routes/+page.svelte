@@ -421,6 +421,11 @@
           "$lib/dev/stabilizerSelfTest"
         );
         runStabilizerSelfTest();
+
+        const { runStabilizedStrokeSelfTest } = await import(
+          "$lib/dev/stabilizedStrokeSelfTest"
+        );
+        runStabilizedStrokeSelfTest();
       })().catch((error: unknown) => {
         console.error("[self-test]", error);
       });
@@ -465,6 +470,8 @@
       engine.opacity = tools.opacity;
       engine.color = tools.color;
       engine.mode = tools.tool;
+      engine.stabilization.mode = tools.stabilizationMode;
+      engine.stabilization.amount = tools.stabilizationAmount;
     }
   });
 

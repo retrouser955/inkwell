@@ -1,5 +1,7 @@
 import type { BrushEngine } from "./brush";
 import type { History } from "./history";
+import { Stabilizer } from "./stabilizer";
+import type { StabPoint } from "./stabilizer";
 import type { DocPoint, Viewport } from "./viewport";
 
 interface PointerState {
@@ -34,6 +36,15 @@ export class ViewportInput {
   private readonly pointers = new Map<number, PointerState>();
   private readonly activePenPointers = new Set<number>();
   private readonly scratchDocPoint: DocPoint = { docX: 0, docY: 0 };
+  private readonly stabilizer = new Stabilizer();
+  private readonly scratchStabPoint: StabPoint = {
+    x: 0,
+    y: 0,
+    pressure: 0,
+    tiltX: 0,
+    tiltY: 0,
+    t: 0,
+  };
 
   /** False while a modal screen (the gallery) owns the keyboard. */
   enabled = true;
@@ -203,6 +214,9 @@ export class ViewportInput {
     }
 
     if (event.pointerId === this.strokePointerId) {
+      // The pointerup position is the real pen lift point; feed it through the
+      // stabilizer before catch-up so the stroke ends there.
+      if (event.type === "pointerup") this.extendStroke(event, true);
       this.endStroke();
       return;
     }
@@ -354,33 +368,68 @@ export class ViewportInput {
     event.preventDefault();
     if (!started) return;
 
+    this.fillStabPoint(event, isPen, false);
+    this.stabilizer.configure(this.brush.stabilization);
+    this.stabilizer.begin(this.scratchStabPoint);
+
     this.strokePointerId = event.pointerId;
     this.setPointerCapture(event.pointerId);
   }
 
-  private extendStroke(event: PointerEvent): void {
+  private extendStroke(event: PointerEvent, lift = false): void {
     const isPen = event.pointerType === "pen";
     const coalesced = event.getCoalescedEvents?.() ?? [];
 
     for (let i = 0; i < coalesced.length; i++) {
       this.extendStrokePoint(coalesced[i], isPen);
     }
-    this.extendStrokePoint(event, isPen);
+    this.extendStrokePoint(event, isPen, lift);
   }
 
-  private extendStrokePoint(event: PointerEvent, isPen: boolean): void {
-    const docPoint = this.viewport.screenToDoc(
-      event.offsetX,
-      event.offsetY,
-      this.scratchDocPoint,
-    );
-    this.brush.extend(
-      docPoint.docX,
-      docPoint.docY,
-      isPen ? clamp01(event.pressure) : MOUSE_PRESSURE,
-      isPen ? event.tiltX : 0,
-      isPen ? event.tiltY : 0,
-    );
+  private extendStrokePoint(
+    event: PointerEvent,
+    isPen: boolean,
+    keepPressure = false,
+  ): void {
+    this.fillStabPoint(event, isPen, keepPressure);
+    this.stabilizer.add(this.scratchStabPoint);
+    this.flushStabilizer();
+  }
+
+  private flushStabilizer(): void {
+    for (let i = 0; i < this.stabilizer.outCount; i++) {
+      const point = this.stabilizer.out[i];
+      const docPoint = this.viewport.screenToDoc(
+        point.x,
+        point.y,
+        this.scratchDocPoint,
+      );
+      this.brush.extend(
+        docPoint.docX,
+        docPoint.docY,
+        point.pressure,
+        point.tiltX,
+        point.tiltY,
+      );
+    }
+  }
+
+  private fillStabPoint(
+    event: PointerEvent,
+    isPen: boolean,
+    keepPressure: boolean,
+  ): void {
+    const point = this.scratchStabPoint;
+    point.x = event.offsetX;
+    point.y = event.offsetY;
+    // Pointer Events report pressure 0 on pointerup, so the lift sample keeps
+    // the last pressure and tilt instead of tapering the stroke to nothing.
+    if (!keepPressure) {
+      point.pressure = isPen ? clamp01(event.pressure) : MOUSE_PRESSURE;
+      point.tiltX = isPen ? event.tiltX : 0;
+      point.tiltY = isPen ? event.tiltY : 0;
+    }
+    point.t = event.timeStamp;
   }
 
   private endStroke(): void {
@@ -388,6 +437,8 @@ export class ViewportInput {
     if (pointerId === null) return;
 
     this.strokePointerId = null;
+    this.stabilizer.end();
+    this.flushStabilizer();
     this.brush.end();
     this.releasePointerCapture(pointerId);
   }

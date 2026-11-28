@@ -11,6 +11,7 @@ import type { Document, Layer } from "./document";
 import { StrokeEntry } from "./history";
 import type { History, Rect } from "./history";
 import { markLayerDirty } from "./layer";
+import type { StabilizerSettings } from "./stabilizer";
 
 export type BrushMode = "brush" | "eraser";
 
@@ -28,6 +29,8 @@ export class BrushEngine {
   size: number;
   /** User stroke opacity, applied once when the stroke is composited. */
   opacity: number;
+  /** Live stabilizer override; input configures the stabilizer from this. */
+  readonly stabilization: StabilizerSettings;
   color = "#1a1a1a";
   mode: BrushMode = "brush";
 
@@ -65,19 +68,11 @@ export class BrushEngine {
   private layerBackupContext: OffscreenCanvasRenderingContext2D | null = null;
 
   private active = false;
-  private smoothedDocX = 0;
-  private smoothedDocY = 0;
   private previousDocX = 0;
   private previousDocY = 0;
   private previousPressure = 0;
   private previousTiltX = 0;
   private previousTiltY = 0;
-  private lastRawDocX = 0;
-  private lastRawDocY = 0;
-  private lastRawPressure = 0;
-  private lastRawTiltX = 0;
-  private lastRawTiltY = 0;
-  private hasRawPoint = false;
   private distanceToNextStamp = 0;
   private spacingDoc = 0;
   private strokeAngle = 0;
@@ -115,6 +110,11 @@ export class BrushEngine {
     this.preset = preset;
     this.size = preset.size.default;
     this.opacity = preset.opacity.default;
+    this.stabilization = {
+      mode: preset.stabilization.mode,
+      amount: preset.stabilization.amount,
+      catchUp: preset.stabilization.catchUp,
+    };
     this.history = history;
     this.onChange = onChange;
     this.onNotice = onNotice;
@@ -160,19 +160,11 @@ export class BrushEngine {
     this.random = mulberry32(this.strokeSeed);
     this.strokeSeed = (this.strokeSeed + 1) >>> 0;
 
-    this.smoothedDocX = docX;
-    this.smoothedDocY = docY;
     this.previousDocX = docX;
     this.previousDocY = docY;
     this.previousPressure = clamp01(pressure);
     this.previousTiltX = tiltX;
     this.previousTiltY = tiltY;
-    this.lastRawDocX = docX;
-    this.lastRawDocY = docY;
-    this.lastRawPressure = this.previousPressure;
-    this.lastRawTiltX = tiltX;
-    this.lastRawTiltY = tiltY;
-    this.hasRawPoint = false;
     this.distanceToNextStamp = 0;
     this.spacingDoc = this.spacingDistance();
     this.strokeAngle = 0;
@@ -234,18 +226,6 @@ export class BrushEngine {
     if (!this.active) return;
 
     const clampedPressure = clamp01(pressure);
-    this.lastRawDocX = docX;
-    this.lastRawDocY = docY;
-    this.lastRawPressure = clampedPressure;
-    this.lastRawTiltX = tiltX;
-    this.lastRawTiltY = tiltY;
-    this.hasRawPoint = true;
-
-    const smoothing = clamp(this.preset.smoothing, 0, 0.99);
-    const smoothingAmount = 1 - smoothing;
-
-    this.smoothedDocX += (docX - this.smoothedDocX) * smoothingAmount;
-    this.smoothedDocY += (docY - this.smoothedDocY) * smoothingAmount;
 
     this.stampSegment(
       this.previousDocX,
@@ -253,15 +233,15 @@ export class BrushEngine {
       this.previousPressure,
       this.previousTiltX,
       this.previousTiltY,
-      this.smoothedDocX,
-      this.smoothedDocY,
+      docX,
+      docY,
       clampedPressure,
       tiltX,
       tiltY,
     );
 
-    this.previousDocX = this.smoothedDocX;
-    this.previousDocY = this.smoothedDocY;
+    this.previousDocX = docX;
+    this.previousDocY = docY;
     this.previousPressure = clampedPressure;
     this.previousTiltX = tiltX;
     this.previousTiltY = tiltY;
@@ -274,27 +254,6 @@ export class BrushEngine {
   end(): void {
     if (!this.active) return;
 
-    if (this.hasRawPoint) {
-      const deltaX = this.lastRawDocX - this.previousDocX;
-      const deltaY = this.lastRawDocY - this.previousDocY;
-      if (deltaX * deltaX + deltaY * deltaY > 1e-6) {
-        this.stampSegment(
-          this.previousDocX,
-          this.previousDocY,
-          this.previousPressure,
-          this.previousTiltX,
-          this.previousTiltY,
-          this.lastRawDocX,
-          this.lastRawDocY,
-          this.lastRawPressure,
-          this.lastRawTiltX,
-          this.lastRawTiltY,
-        );
-        this.previousDocX = this.lastRawDocX;
-        this.previousDocY = this.lastRawDocY;
-      }
-    }
-
     if (this.directTool) {
       this.finishDirectStroke();
     } else {
@@ -303,7 +262,6 @@ export class BrushEngine {
     }
 
     this.active = false;
-    this.hasRawPoint = false;
     this.onChange();
   }
 

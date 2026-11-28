@@ -5,6 +5,7 @@ import {
   getBrushPreset,
 } from "$lib/engine/brushes/presets";
 import type { BrushCategory } from "$lib/engine/brushes/types";
+import type { StabilizerMode } from "$lib/engine/stabilizer";
 
 function firstPresetId(category: BrushCategory): string {
   for (const preset of BRUSH_PRESETS) {
@@ -21,6 +22,10 @@ export class ToolState {
   activeBrushId = $state(DEFAULT_BRUSH_ID);
   size = $state(defaultBrush.size.default);
   opacity = $state(defaultBrush.opacity.default);
+  stabilizationMode = $state<StabilizerMode>(
+    defaultBrush.stabilization.mode,
+  );
+  stabilizationAmount = $state(defaultBrush.stabilization.amount);
   lastBrushByCategory = $state<Record<BrushCategory, string>>({
     pen: firstPresetId("pen"),
     pencil: firstPresetId("pencil"),
@@ -38,6 +43,8 @@ export class ToolState {
     this.lastBrushByCategory[preset.category] = preset.id;
     this.size = preset.size.default;
     this.opacity = preset.opacity.default;
+    this.stabilizationMode = preset.stabilization.mode;
+    this.stabilizationAmount = preset.stabilization.amount;
 
     if (preset.category === "eraser") {
       this.tool = "eraser";
@@ -60,6 +67,8 @@ export class ToolState {
     this.activeBrushId = preset.id;
     this.size = preset.size.default;
     this.opacity = preset.opacity.default;
+    this.stabilizationMode = preset.stabilization.mode;
+    this.stabilizationAmount = preset.stabilization.amount;
   }
 }
 

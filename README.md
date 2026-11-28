@@ -11,7 +11,7 @@ Android tablets.
   starts with a white Background layer and a transparent drawing layer.
 - Viewport pan, 0.1x–32x zoom, rotation, fit-to-window, and pixelated
   magnification above 2x.
-- Stamp-based pressure brush driven by data-driven brush presets, with smoothed
+- Stamp-based pressure brush driven by data-driven brush presets, with stabilized
   input, procedural round/flat/bristle/chalk/splatter tips, paper grain masking,
   eraser mode, and an in-progress stroke buffer.
 - Brush library picker grouped into Pens, Pencils, Paint, Tools, and Eraser, with
@@ -70,13 +70,15 @@ Android tablets.
   cursor.
 - Pen and mouse drawing; touch gestures for pan, pinch zoom, rotate,
   two-finger tap undo, and three-finger tap redo.
-- A standalone stroke stabilizer in `src/lib/engine/stabilizer.ts` with off,
-  time-based EMA, weighted moving average, and rope modes, light pressure/tilt
-  smoothing, midpoint curve rounding, and pointer-up catch-up. It is not wired
-  into drawing yet.
+- Pen and mouse input routed through a screen-space stroke stabilizer with off,
+  smooth, average, and rope modes, per-preset settings, light pressure/tilt
+  smoothing, midpoint curve rounding, and pointer-up catch-up.
+- Temporary debug controls for the stabilizer: a "Stab" amount slider and a mode
+  dropdown next to the size and opacity sliders.
 - A dev-only stabilizer self-test that feeds a noisy 240 Hz circle through every
   mode at four amounts and checks jitter reduction, catch-up accuracy, buffer
-  reuse, and duplicate/NaN handling.
+  reuse, and duplicate/NaN handling, plus an integration check that a stabilized
+  stroke undoes to the exact pixels.
 
 ## Requirements
 
@@ -139,12 +141,13 @@ lockfile integrity command.
 - Zoom is clamped to 0.1x–32x. Layers switch to nearest-neighbor sampling
   above 2x zoom.
 - The initial brush is Dip Pen. Each preset supplies its own size, opacity,
-  flow, spacing, hardness, dynamics, grain, smoothing, and blend defaults.
+  flow, spacing, hardness, dynamics, grain, stabilization, and blend defaults.
 - Mouse pressure is fixed at 0.5; pen pressure comes from the pointer event.
   Touch never draws, and touch is ignored while a pen is down.
 - Flow is applied per stamp. Opacity is applied once when the completed stroke
   buffer is composited onto the active layer.
-- Smoothing is capped at 0.99 so the maximum setting still advances.
+- Input is stabilized in screen space before `screenToDoc`, so brush presets
+  no longer smooth positions themselves.
 - Eraser strokes use destination-out on the active layer. During an eraser
   stroke, a scratch copy of the active layer is composited with the stroke
   buffer so the preview shows the erased result.
@@ -507,10 +510,39 @@ lockfile integrity command.
   FNV hashes for double flips, moves a single pixel to `(width - 1 - x, y)` and
   `(x, height - 1 - y)`, and interleaves a `StrokeEntry` before and after a flip
   to prove undo and redo restore the right orientation.
-- The stabilizer is standalone for now: `src/lib/engine/stabilizer.ts` exports
-  `Stabilizer`, `StabilizerMode`, `StabilizerSettings`, and `StabPoint`, but no
-  input path calls it yet. It works in screen space and knows nothing about the
-  document or the brush.
+- `src/lib/engine/input.ts` routes every coalesced pen/mouse sample through one
+  `Stabilizer` per workspace. It builds a `StabPoint` from `offsetX/offsetY`
+  (canvas-relative CSS pixels), pressure, tilt, and `event.timeStamp`, calls
+  `add()`, then converts each emitted screen point with `viewport.screenToDoc`
+  and passes it to `BrushEngine.extend`. Touch never enters this path.
+- `pointerdown` starts the brush first, then configures and `begin()`s the
+  stabilizer at the same screen point, so a refused stroke (locked/hidden layer)
+  never leaves stabilizer state behind. Every new stroke calls `begin()` again.
+- `pointerup` feeds its own position through the stabilizer before `end()`, so
+  the catch-up converges to the actual pen-lift position. It keeps the last
+  pressure and tilt because Pointer Events report pressure 0 on lift.
+  `pointercancel`, lost capture, and window blur end without that extra sample.
+  Catch-up output is flushed to the brush before `brush.end()`, which composites
+  and snapshots the dirty rect, so catch-up ink is always inside the history
+  entry.
+- The viewport is assumed fixed during a stroke. Pan/zoom/rotate that arrives
+  mid-stroke is ignored for that stroke; the next `pointerdown` re-begins.
+- `BrushEngine` no longer smooths positions or snaps to the last raw point at
+  `end()`; those jobs belong to the stabilizer and its catch-up. `extend()` now
+  stamps straight from the previous point to the supplied one.
+- `BrushPreset.smoothing` was replaced by `BrushPreset.stabilization`. Old
+  preset smoothing values map 1:1 to smooth-mode amounts (`0.2` -> `0.2`) with
+  `catchUp: true`; this keeps the relative feel even though the old per-event
+  EMA was frame-rate dependent.
+- There is no straight-line/Shift drawing feature in the app, so no bypass path
+  exists yet. Any future line tool should skip the stabilizer and feed the brush
+  directly.
+- The "Stab" slider and mode dropdown are temporary debug controls, not saved
+  settings. Selecting a preset resets them to that preset's defaults.
+- The stabilized-stroke self-test draws a rope stroke shorter than the rope, so
+  the only ink past the touch point comes from catch-up, then checks that the
+  pixel at the pen-lift point is painted, that undo restores the exact layer
+  hash, and that redo restores the stroke hash.
 - `out` is a 384-point buffer allocated in the constructor. `add()` never
   allocates: it overwrites the buffer and exposes `out[0 .. outCount)`. Rope
   movement is interpolated every 4 px, capped at 64 steps per sample, so worst
