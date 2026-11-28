@@ -94,3 +94,34 @@ Vector tools, text, animation, cloud, accounts, mobile.
 - Reuse one document-sized temp canvas for flipping. Never allocate per call.
 - Bump layer.dirtyVersion on every layer touched.
 - Ignore flip requests while a stroke is in progress.
+
+## Stabilization rules
+- Stabilizer lives in src/lib/engine/stabilizer.ts (pure TS, no Svelte).
+- It runs in SCREEN space on raw pointer samples, before screenToDoc.
+- Time-dependent filters must use event.timeStamp deltas, never per-event
+  constants (event rates differ between devices).
+- No allocation per sample: use preallocated ring buffers and a reusable output
+  array.
+- Points emitted after pointerup (catch-up) must be included in the stroke's
+  dirty rect before the history snapshot is finalized.
+- Stabilization applies to every drawing tool (brush, eraser, smudge, blur).
+
+## Selection rules
+- Selection code lives in src/lib/engine/selection/ (pure TS, no Svelte).
+  UI calls Document/Selection methods only.
+- The selection is a document-sized 8-bit alpha mask (OffscreenCanvas) plus a
+  cached bounding box and a cached outline (line segments). Rebuild the outline
+  only when the mask changes.
+- Every drawing tool clips its stroke by the mask before committing to a layer,
+  and the live preview must match the committed result.
+- Transforms work on a floating canvas lifted from the layer. Keep the original
+  floating canvas until commit and resample from it only once, never repeatedly.
+- Handle hit areas are defined in SCREEN pixels (at least 44px), not document
+  pixels.
+- Selection changes, transform commits, cut, delete and fill are history entries.
+  Snapshot only the changed bounding region, never the whole document.
+- Locked layers refuse pixel changes with a toast. Alpha lock is respected on
+  commit.
+- pixel flips (flipDocument) must also flip the mask.
+- No allocation in pointermove paths (lasso points use a growable preallocated
+  buffer).
