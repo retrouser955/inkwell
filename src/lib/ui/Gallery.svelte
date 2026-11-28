@@ -7,6 +7,7 @@
     renameProject,
   } from "$lib/storage/projects";
   import type { ProjectSummary } from "$lib/storage/projects";
+  import Logo from "./Logo.svelte";
 
   interface Props {
     onClose: () => void;
@@ -355,16 +356,19 @@
 <div class="gallery">
   <div class="gallery-inner">
     <header class="gallery-header">
-      <div>
-        <h1>Projects</h1>
-        <p class="subtitle">
-          {#if loading}
-            Loading…
-          {:else}
-            {items.length}
-            {items.length === 1 ? "project" : "projects"}
-          {/if}
-        </p>
+      <div class="header-title">
+        <Logo size={44} />
+        <div>
+          <h1>Projects</h1>
+          <p class="subtitle">
+            {#if loading}
+              Loading…
+            {:else}
+              {items.length}
+              {items.length === 1 ? "project" : "projects"}
+            {/if}
+          </p>
+        </div>
       </div>
       <div class="header-actions">
         <button
@@ -669,6 +673,12 @@
     justify-content: space-between;
     gap: 16px;
     margin-bottom: 22px;
+  }
+
+  .header-title {
+    display: flex;
+    align-items: center;
+    gap: 14px;
   }
 
   .gallery-header h1 {

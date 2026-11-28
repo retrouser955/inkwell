@@ -809,3 +809,13 @@ lockfile integrity command.
 - Android CI signs a release APK/AAB only when the keystore secrets exist
   (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`);
   otherwise it builds a debug APK so every run has an installable package.
+- The app icon is a flat, retro brush mark: cream rounded tile, mustard disc,
+  ink brush, and terracotta ferrule. `src-tauri/icons/app-icon.svg` is the
+  master artwork. `app-icon.manifest.json` feeds it to `yarn tauri icon` so the
+  Android adaptive-icon background is the same cream as the tile instead of
+  white. Re-running that command also refreshes `src-tauri/gen/android`.
+- `Logo.svelte` mirrors the icon artwork as inline SVG for in-app branding (the
+  canvas corner and the gallery header); `static/favicon.svg` and
+  `static/favicon.png` are the same mark for the web favicon.
+- The Rust setup hook applies the bundled default icon to every window, so dev
+  builds show it in the title bar and taskbar as well as packaged builds.

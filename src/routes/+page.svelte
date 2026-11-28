@@ -21,6 +21,7 @@
   import type { ProjectMeta } from "$lib/storage/projects";
   import BrushCursor from "$lib/ui/BrushCursor.svelte";
   import Gallery from "$lib/ui/Gallery.svelte";
+  import Logo from "$lib/ui/Logo.svelte";
   import SelectionBar from "$lib/ui/SelectionBar.svelte";
   import Toast from "$lib/ui/Toast.svelte";
   import ToolSliders from "$lib/ui/ToolSliders.svelte";
@@ -879,7 +880,10 @@
     {/if}
   </div>
 
-  <span class="brand">Inkwell</span>
+  <div class="brand">
+    <Logo size={18} />
+    <span>Inkwell</span>
+  </div>
 </main>
 
 <style>
@@ -927,6 +931,9 @@
     position: absolute;
     left: 16px;
     bottom: 12px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
     color: #e6e6e6;
     font-size: 14px;
     font-weight: 600;
