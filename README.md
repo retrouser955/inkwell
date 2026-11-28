@@ -80,9 +80,9 @@ Android tablets.
 - A rope guide overlay while drawing in rope mode: a 1 px, 60% opacity line from
   the stabilized brush position to the pen, plus a dot at the pen. It lives on a
   separate overlay canvas and never touches the document or history.
-- Per-preset stabilization defaults, a per-tool override, and persistence of the
-  override and show-rope setting in localStorage. Alt+[ and Alt+] change the
-  amount by 5%.
+- Per-preset stabilization defaults, a per-brush override that survives brush
+  and tool switches, and persistence of every brush's override plus the
+  show-rope setting in localStorage. Alt+[ and Alt+] change the amount by 5%.
 - A dev-only stabilizer self-test that feeds a noisy 240 Hz circle through every
   mode at four amounts and checks jitter reduction, catch-up accuracy, buffer
   reuse, and duplicate/NaN handling, plus an integration check that a stabilized
@@ -582,19 +582,22 @@ I had leftover opencode go credits so this was a project I created as an experim
   its anchor, and when another top-bar control is used.
 - `ToolState.stabilizationOverride` is `null` until the user edits the active
   brush's settings. `ToolState.stabilization` returns the override when present,
-  otherwise the active preset's `stabilization`. `selectBrush` and `selectTool`
-  clear the override.
-- The override and `showRope` are stored together under the single localStorage
-  key `inkwell.stabilization` as `{ override, showRope }`. Stored values are
-  validated on load and malformed entries are ignored; `showRope` defaults to
-  true and the amount is clamped to 0..1. The ToolState constructor restores it,
-  so no Svelte effect is needed for the initial load.
+  otherwise the active preset's `stabilization`. Overrides are kept per brush id,
+  so `selectBrush` and `selectTool` load the recalled brush's own override
+  instead of clearing it.
+- Every brush's override and `showRope` are stored together under the single
+  localStorage key `inkwell.stabilization` as `{ overrides, showRope }`, where
+  `overrides` is keyed by brush id. Values written by older builds as
+  `{ override, showRope }` are migrated onto the initially active brush. Stored
+  values are validated on load and malformed entries are ignored; `showRope`
+  defaults to true and the amount is clamped to 0..1. The ToolState constructor
+  restores it, so no Svelte effect is needed for the initial load.
 - Settings changes persist immediately, including each step of an amount drag.
   The payload is tiny and this keeps the restore path simple.
 - The popover writes through `setStabilization(patch)`, which snapshots the
-  current effective settings into a new override object. Reset drops the
-  override so the preset applies again. The reset button is disabled while the
-  preset is already in effect.
+  current effective settings into the active brush's override entry. Reset
+  deletes that entry so the preset applies again. The reset button is disabled
+  while the preset is already in effect.
 - Alt+[ and Alt+] adjust by 5% through `adjustStabilizationAmount`, which also
   creates an override. They are ignored while the gallery is open or focus is in
   an editable field.

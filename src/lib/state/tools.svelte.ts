@@ -18,7 +18,8 @@ import type {
 const STORAGE_KEY = "inkwell.stabilization";
 
 interface StoredStabilization {
-  override: StabilizerSettings | null;
+  /** Per-brush overrides keyed by brush id. */
+  overrides: Record<string, StabilizerSettings>;
   showRope: boolean;
 }
 
@@ -78,6 +79,9 @@ export class ToolState {
   transformSnap = $state(false);
   /** Non-null once the user edits the active brush's stabilization. */
   stabilizationOverride = $state<StabilizerSettings | null>(null);
+  /** Persisted overrides for every brush the user has edited, by brush id. */
+  private readonly stabilizationByBrush: Record<string, StabilizerSettings> =
+    {};
   showRope = $state(true);
   lastBrushByCategory = $state<Record<BrushCategory, string>>({
     pen: firstPresetId("pen"),
@@ -108,7 +112,7 @@ export class ToolState {
     this.lastBrushByCategory[preset.category] = preset.id;
     this.size = preset.size.default;
     this.opacity = preset.opacity.default;
-    this.stabilizationOverride = null;
+    this.loadBrushStabilization();
 
     if (preset.category === "eraser") {
       this.tool = "eraser";
@@ -138,7 +142,7 @@ export class ToolState {
     this.activeBrushId = preset.id;
     this.size = preset.size.default;
     this.opacity = preset.opacity.default;
-    this.stabilizationOverride = null;
+    this.loadBrushStabilization();
     this.persist();
   }
 
@@ -149,7 +153,7 @@ export class ToolState {
 
   setStabilization(patch: Partial<StabilizerSettings>): void {
     const current = this.stabilization;
-    this.stabilizationOverride = {
+    const next: StabilizerSettings = {
       mode: patch.mode ?? current.mode,
       amount:
         patch.amount !== undefined && Number.isFinite(patch.amount)
@@ -157,6 +161,8 @@ export class ToolState {
           : current.amount,
       catchUp: patch.catchUp ?? current.catchUp,
     };
+    this.stabilizationOverride = next;
+    this.stabilizationByBrush[this.activeBrushId] = { ...next };
     this.persist();
   }
 
@@ -166,6 +172,7 @@ export class ToolState {
   }
 
   resetStabilization(): void {
+    delete this.stabilizationByBrush[this.activeBrushId];
     this.stabilizationOverride = null;
     this.persist();
   }
@@ -173,6 +180,12 @@ export class ToolState {
   setShowRope(showRope: boolean): void {
     this.showRope = showRope;
     this.persist();
+  }
+
+  /** Re-applies the saved override for the active brush after a brush switch. */
+  private loadBrushStabilization(): void {
+    const stored = this.stabilizationByBrush[this.activeBrushId];
+    this.stabilizationOverride = stored ? { ...stored } : null;
   }
 
   private restore(): void {
@@ -188,8 +201,20 @@ export class ToolState {
       if (typeof parsed.showRope === "boolean") {
         this.showRope = parsed.showRope;
       }
-      const override = parseSettings(parsed.override);
-      if (override) this.stabilizationOverride = override;
+
+      if (isRecord(parsed.overrides)) {
+        for (const id of Object.keys(parsed.overrides)) {
+          const settings = parseSettings(parsed.overrides[id]);
+          if (settings) this.stabilizationByBrush[id] = settings;
+        }
+      } else {
+        // Older builds stored a single global override; keep it for the
+        // brush that was active when it was written.
+        const legacy = parseSettings(parsed.override);
+        if (legacy) this.stabilizationByBrush[this.activeBrushId] = legacy;
+      }
+
+      this.loadBrushStabilization();
     } catch {
       // Ignore missing, blocked, or malformed storage.
     }
@@ -199,15 +224,18 @@ export class ToolState {
     if (typeof localStorage === "undefined") return;
 
     try {
-      const override = this.stabilizationOverride;
+      const overrides: Record<string, StabilizerSettings> = {};
+      for (const id of Object.keys(this.stabilizationByBrush)) {
+        const settings = this.stabilizationByBrush[id];
+        overrides[id] = {
+          mode: settings.mode,
+          amount: settings.amount,
+          catchUp: settings.catchUp,
+        };
+      }
+
       const value: StoredStabilization = {
-        override: override
-          ? {
-              mode: override.mode,
-              amount: override.amount,
-              catchUp: override.catchUp,
-            }
-          : null,
+        overrides,
         showRope: this.showRope,
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(value));
