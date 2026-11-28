@@ -285,41 +285,11 @@ Android requires every release APK/AAB to be signed with your own keystore.
    storeFile=C\:\\Users\\<you>\\upload-keystore.jks
    ```
 
-3. Add the signing config to
-   `src-tauri\gen\android\app\build.gradle.kts`:
-
-   - Add this import next to the existing ones:
-
-     ```kotlin
-     import java.io.FileInputStream
-     ```
-
-   - Add a `signingConfigs` block before `buildTypes`:
-
-     ```kotlin
-     signingConfigs {
-         create("release") {
-             val keystorePropertiesFile = rootProject.file("keystore.properties")
-             val keystoreProperties = Properties()
-             if (keystorePropertiesFile.exists()) {
-                 keystoreProperties.load(FileInputStream(keystorePropertiesFile))
-             }
-             keyAlias = keystoreProperties["keyAlias"] as String
-             keyPassword = keystoreProperties["password"] as String
-             storeFile = file(keystoreProperties["storeFile"] as String)
-             storePassword = keystoreProperties["password"] as String
-         }
-     }
-     ```
-
-   - Use it in the `release` build type:
-
-     ```kotlin
-     getByName("release") {
-         signingConfig = signingConfigs.getByName("release")
-         // ...existing configuration...
-     }
-     ```
+3. The `release` signing config is already wired in
+   `src-tauri\gen\android\app\build.gradle.kts`. It is created only when
+   `keystore.properties` exists, so leaving that file out keeps producing the
+   unsigned release build described above. No Gradle edits are needed for the
+   normal case.
 
 4. Rebuild:
 

@@ -460,3 +460,17 @@ lockfile integrity command.
 - The export options dialog is portalled to `document.body`; the top bar uses
   `backdrop-filter`, which would otherwise become the containing block for the
   fixed-position dialog scrim.
+- Android 15+ always draws edge to edge, and Android WebView does not expose
+  the status-bar and navigation-bar insets to CSS (`env(safe-area-inset-*)`
+  only reports the display cutout). `MainActivity` therefore applies
+  `systemBars() | displayCutout() | ime()` as padding on the content view, which
+  moves the whole WebView, including all fixed-position overlays, inside the
+  safe area. The theme paints the now-visible system-bar strips with the app
+  background (`#1b1b1b`) and `enableEdgeToEdge` forces light system-bar icons
+  because Inkwell's chrome is always dark.
+- Android release builds are signed from a local keystore when
+  `src-tauri/gen/android/keystore.properties` exists; the Gradle file creates
+  the `release` signing config only in that case, so a fresh clone still builds
+  an unsigned release APK exactly as before. This checkout's keystore is
+  `%USERPROFILE%\inkwell-upload.jks` (alias `upload`); keep that file backed up
+  because future updates must be signed with the same key.
