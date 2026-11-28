@@ -67,6 +67,10 @@ export class BrushEngine {
   private toolTempSize = 0;
   private layerBackupCanvas: OffscreenCanvas | null = null;
   private layerBackupContext: OffscreenCanvasRenderingContext2D | null = null;
+  private commitCanvas: OffscreenCanvas | null = null;
+  private commitContext: OffscreenCanvasRenderingContext2D | null = null;
+  private commitWidth = 0;
+  private commitHeight = 0;
 
   private active = false;
   private previousDocX = 0;
@@ -93,6 +97,9 @@ export class BrushEngine {
   private batchDirtyMinDocY = 0;
   private batchDirtyMaxDocX = 0;
   private batchDirtyMaxDocY = 0;
+
+  /** Stroke rect kept so the next lift clears only the previous footprint. */
+  private lastStrokeRect: Rect | null = null;
 
   constructor(
     document: Document,
@@ -148,24 +155,8 @@ export class BrushEngine {
     this.document.strokeOpacity = clamp01(this.opacity);
     this.document.strokeErases = this.strokeWillErase();
     this.document.strokeClipped = false;
-    this.strokeContext.clearRect(
-      0,
-      0,
-      this.document.width,
-      this.document.height,
-    );
-    this.grainedContext.clearRect(
-      0,
-      0,
-      this.document.width,
-      this.document.height,
-    );
-    this.clippedContext.clearRect(
-      0,
-      0,
-      this.document.width,
-      this.document.height,
-    );
+    this.clearStrokeBuffers(this.lastStrokeRect);
+    this.lastStrokeRect = null;
 
     this.random = mulberry32(this.strokeSeed);
     this.strokeSeed = (this.strokeSeed + 1) >>> 0;
@@ -281,13 +272,8 @@ export class BrushEngine {
   private composite(): void {
     const layer = this.document.activeLayer;
     const layerContext = layer.canvas.getContext("2d");
-    const selection = this.document.selection;
-
-    // Final mask pass over the whole stroke rect so the commit can never
-    // disagree with the incremental live preview.
-    if (!selection.isEmpty()) {
-      this.updateClippedStroke(this.strokeRect());
-    }
+    const rawRect = this.strokeRect();
+    this.lastStrokeRect = rawRect;
 
     const rect = this.dirtyRect();
     const strokeCanvas = this.document.strokeClipped
@@ -296,54 +282,67 @@ export class BrushEngine {
         ? this.document.grainedStrokeCanvas
         : this.document.strokeCanvas;
 
-    if (layerContext) {
-      const before = rect
-        ? layerContext.getImageData(
+    if (layerContext && rect) {
+      const before = layerContext.getImageData(
+        rect.x,
+        rect.y,
+        rect.width,
+        rect.height,
+      );
+
+      let after: ImageData | null = null;
+      if (this.ensureCommitTemp(rect.width, rect.height)) {
+        const temp = this.commitCanvas;
+        const tempContext = this.commitContext;
+        if (temp && tempContext) {
+          tempContext.save();
+          tempContext.setTransform(1, 0, 0, 1, 0, 0);
+          tempContext.globalAlpha = 1;
+          tempContext.globalCompositeOperation = "source-over";
+          tempContext.clearRect(0, 0, rect.width, rect.height);
+          tempContext.drawImage(
+            layer.canvas,
             rect.x,
             rect.y,
             rect.width,
             rect.height,
-          )
-        : null;
+            0,
+            0,
+            rect.width,
+            rect.height,
+          );
+          tempContext.globalAlpha = clamp01(this.document.strokeOpacity);
+          tempContext.globalCompositeOperation = this.commitOperation(layer);
+          tempContext.drawImage(
+            strokeCanvas,
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+            0,
+            0,
+            rect.width,
+            rect.height,
+          );
+          tempContext.restore();
+          after = tempContext.getImageData(
+            0,
+            0,
+            rect.width,
+            rect.height,
+          );
+        }
+      }
 
-      layerContext.save();
-      layerContext.globalAlpha = clamp01(this.document.strokeOpacity);
-      layerContext.globalCompositeOperation = this.commitOperation(layer);
-      layerContext.drawImage(strokeCanvas, 0, 0);
-      layerContext.restore();
-      markLayerDirty(layer);
-
-      if (rect && before) {
-        const after = layerContext.getImageData(
-          rect.x,
-          rect.y,
-          rect.width,
-          rect.height,
-        );
+      if (after) {
+        layerContext.putImageData(after, rect.x, rect.y);
+        markLayerDirty(layer);
         this.history.push(
           new StrokeEntry(this.document, layer.id, rect, before, after),
         );
       }
     }
 
-    this.strokeContext.clearRect(
-      0,
-      0,
-      this.document.width,
-      this.document.height,
-    );
-    this.grainedContext.clearRect(
-      0,
-      0,
-      this.document.width,
-      this.document.height,
-    );
-    this.clippedContext.clearRect(
-      0,
-      0,
-      this.document.width,
-      this.document.height,
-    );
     this.document.strokeActive = false;
     this.document.strokeGrained = false;
     this.document.strokeClipped = false;
@@ -351,6 +350,30 @@ export class BrushEngine {
     this.document.strokeErases = false;
     this.grainActive = false;
     this.batchDirtyValid = false;
+  }
+
+  /**
+   * Clears only the previous stroke footprint before a new stroke. Buffers
+   * are not cleared full size, and stale pixels are never drawn because the
+   * renderer only reads them while a stroke is active.
+   */
+  private clearStrokeBuffers(rect: Rect | null): void {
+    if (!rect) return;
+    this.clearBuffer(this.strokeContext, rect);
+    this.clearBuffer(this.grainedContext, rect);
+    this.clearBuffer(this.clippedContext, rect);
+  }
+
+  private clearBuffer(
+    context: OffscreenCanvasRenderingContext2D,
+    rect: Rect,
+  ): void {
+    context.save();
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.globalAlpha = 1;
+    context.globalCompositeOperation = "source-over";
+    context.clearRect(rect.x, rect.y, rect.width, rect.height);
+    context.restore();
   }
 
   /**
@@ -366,20 +389,44 @@ export class BrushEngine {
 
     if (!rect) return;
 
+    const bounds = this.document.selection.bounds;
+    if (!bounds) {
+      this.document.strokeClipped = false;
+      return;
+    }
+
+    const x = Math.max(rect.x, bounds.x);
+    const y = Math.max(rect.y, bounds.y);
+    const right = Math.min(rect.x + rect.width, bounds.x + bounds.w);
+    const bottom = Math.min(rect.y + rect.height, bounds.y + bounds.h);
+    if (right <= x || bottom <= y) {
+      this.document.strokeClipped = true;
+      return;
+    }
+    const width = right - x;
+    const height = bottom - y;
+
     const context = this.clippedContext;
     const source = this.document.strokeGrained
       ? this.document.grainedStrokeCanvas
       : this.document.strokeCanvas;
-    const { x, y, width, height } = rect;
 
     context.save();
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.globalAlpha = 1;
-    context.globalCompositeOperation = "source-over";
+    context.globalCompositeOperation = "copy";
     context.filter = "none";
-    context.clearRect(x, y, width, height);
+    context.beginPath();
+    context.rect(x, y, width, height);
+    context.clip();
     context.drawImage(source, x, y, width, height, x, y, width, height);
+    context.restore();
+
+    context.save();
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.globalAlpha = 1;
     context.globalCompositeOperation = "destination-in";
+    context.filter = "none";
     context.drawImage(
       this.document.selection.mask,
       x,
@@ -587,6 +634,26 @@ export class BrushEngine {
     this.layerBackupCanvas = new OffscreenCanvas(width, height);
     this.layerBackupContext = this.layerBackupCanvas.getContext("2d");
     return this.layerBackupContext !== null;
+  }
+
+  private ensureCommitTemp(width: number, height: number): boolean {
+    if (
+      this.commitCanvas &&
+      this.commitContext &&
+      this.commitWidth >= width &&
+      this.commitHeight >= height
+    ) {
+      return true;
+    }
+
+    this.commitWidth = Math.max(width, this.commitWidth);
+    this.commitHeight = Math.max(height, this.commitHeight);
+    this.commitCanvas = new OffscreenCanvas(
+      this.commitWidth,
+      this.commitHeight,
+    );
+    this.commitContext = this.commitCanvas.getContext("2d");
+    return this.commitContext !== null;
   }
 
   private directTempSize(): number {
@@ -934,24 +1001,7 @@ export class BrushEngine {
       );
     }
 
-    this.strokeContext.clearRect(
-      0,
-      0,
-      this.document.width,
-      this.document.height,
-    );
-    this.grainedContext.clearRect(
-      0,
-      0,
-      this.document.width,
-      this.document.height,
-    );
-    this.clippedContext.clearRect(
-      0,
-      0,
-      this.document.width,
-      this.document.height,
-    );
+    this.lastStrokeRect = this.strokeRect();
     this.document.strokeActive = false;
     this.document.strokeGrained = false;
     this.document.strokeClipped = false;

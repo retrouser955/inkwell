@@ -708,6 +708,13 @@
           "$lib/dev/selectionSelfTest"
         );
         runSelectionSelfTest();
+
+        const {
+          runSelectionHardeningSelfTest,
+          runSelectionPerformanceTest,
+        } = await import("$lib/dev/selectionHardeningSelfTest");
+        runSelectionHardeningSelfTest();
+        runSelectionPerformanceTest();
       })().catch((error: unknown) => {
         console.error("[self-test]", error);
       });

@@ -100,6 +100,10 @@ Android tablets.
   eight handles plus a rotate handle, flip H/V, nudge with arrow keys, and
   commit or cancel. Commit updates the layer and selection mask in one undoable
   step; cancel restores the layer exactly.
+- A selection hardening self-test covering clear, fill, cut, paste, duplicate,
+  transform, invert, feather, flips, and layer deletion through undo/redo, plus
+  locked/hidden refusals, missing-layer cancel, clamp-to-document, document
+  disposal, repeated-cycle memory, and a 4096x4096 performance report.
 - A bottom-center selection bar with rect/ellipse/lasso/wand shapes, four
   combine modes, wand tolerance/contiguity/sample controls, select all,
   deselect, invert, feather, transform, and an Edit menu for clear, fill, cut,
@@ -766,3 +770,35 @@ lockfile integrity command.
 - Every successful edit action uses the shared toast, including "Selection
   cleared", "Copied", "Cut", "Pasted as new layer", "Duplicated to new layer",
   and "Selection feathered". Refusals come from Document notices.
+- Selection bounds scans use a 32-bit word view of mask pixels instead of
+  four-byte indexing. `selectAll` and `invert` no longer snapshot full masks:
+  select-all stores only the old bounded region and redo refills white; invert
+  uses exact integer alpha inversion and is its own history inverse. This keeps
+  the 4096 select/invert path under budget and removes large temporary images.
+- Feather is limited to the selection bounds expanded by three times the
+  radius. Regions larger than 1024 px are downsampled, blurred at scaled radius,
+  and upscaled back with nearest-neighbour alpha. A solid full-document mask
+  writes only the four border bands, leaving the opaque interior untouched.
+  Feather history stores the pre-blur region and redoes by reapplying the same
+  deterministic blur, instead of keeping a second full ImageData.
+- Outline tracing switches to a half-resolution copy above 2048 px (instead of
+  4096) to stay within the frame budget for 4096 documents while keeping
+  screen-space stroke rendering unchanged.
+- Stroke buffers are never cleared full size. The next stroke clears only the
+  previous dirty footprint; stamping, grain, and selection clipping stay within
+  their batch rectangles. Commit composites the dirty rect through a reusable
+  region-sized temp and `putImageData`, so a 4096 canvas is not redrawn or
+  read back wholesale. The clipped preview uses a clip plus `copy` draw instead
+  of a separate `clearRect`.
+- The hardening self-test also verifies that `History.undo` cannot delete a
+  layer while its transform is floating, then forcibly removes the layer to
+  confirm `cancelTransform` is safe with a missing layer. Document disposal
+  shrinks the selection mask, scratch canvas, feather canvases, and floating
+  canvas to 1x1 and clears floating/selection state; the page commits before
+  switching documents.
+- Memory checks repeat deselect/select/begin/cancel cycles on a 512 document
+  and require the mask and scratch canvas identities to stay stable, every
+  floating canvas to be shrunk to 1x1, and heap growth to remain under 32 MiB.
+  The performance check warms filter/tip paths, then logs select-all, invert,
+  feather(30), outline, and an 80 px stroke on a 4096 document against the
+  150 ms budget.

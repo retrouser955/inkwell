@@ -17,7 +17,8 @@ export interface SelectionBounds {
 const EMPTY_OUTLINE = new Float32Array(0);
 const OUTLINE_THRESHOLD = 127;
 const OUTLINE_HALF_THRESHOLD = 127.5;
-const OUTLINE_DOWNSAMPLE_LIMIT = 4096;
+const OUTLINE_DOWNSAMPLE_LIMIT = 2048;
+const FEATHER_MAX_DIMENSION = 1024;
 const MAX_WAND_TOLERANCE = 255;
 
 /**
@@ -55,6 +56,9 @@ export class Selection {
   private wandTop = 0;
   private blurScratch: Float32Array | null = null;
   private filterSupport: boolean | null = null;
+  private featherSource: OffscreenCanvas | null = null;
+  private featherBlur: OffscreenCanvas | null = null;
+  private featherOutput: ImageData | null = null;
 
   constructor(width: number, height: number, onChange: () => void = () => {}) {
     this.width = width;
@@ -92,6 +96,17 @@ export class Selection {
     this.outlineVersion = -1;
     this.wandBuffers = null;
     this.blurScratch = null;
+    this.featherOutput = null;
+    if (this.featherSource) {
+      this.featherSource.width = 1;
+      this.featherSource.height = 1;
+      this.featherSource = null;
+    }
+    if (this.featherBlur) {
+      this.featherBlur.width = 1;
+      this.featherBlur.height = 1;
+      this.featherBlur = null;
+    }
 
     this.mask.width = 1;
     this.mask.height = 1;
@@ -113,25 +128,14 @@ export class Selection {
   }
 
   selectAll(record = true): boolean {
-    const rect: Rect = {
-      x: 0,
-      y: 0,
-      width: this.width,
-      height: this.height,
-    };
     const beforeBounds = this.bounds;
-    const before = this.readRegion(rect);
+    const captureBefore = record && this.history !== null;
+    const before =
+      beforeBounds && captureBefore
+        ? this.readRegion(toRect(beforeBounds))
+        : null;
 
-    const context = this.maskContext;
-    context.save();
-    context.setTransform(1, 0, 0, 1, 0, 0);
-    context.globalAlpha = 1;
-    context.globalCompositeOperation = "source-over";
-    context.filter = "none";
-    context.fillStyle = "#ffffff";
-    context.fillRect(0, 0, this.width, this.height);
-    context.restore();
-
+    this.fillMaskWhite();
     const newBounds: SelectionBounds = {
       x: 0,
       y: 0,
@@ -139,17 +143,33 @@ export class Selection {
       h: this.height,
     };
     this.bounds = newBounds;
-    const after = this.readRegion(rect);
     this.notify();
-    this.record(
-      "Select All",
-      rect,
-      before,
-      after,
-      beforeBounds,
-      newBounds,
-      record,
-    );
+
+    if (record) {
+      this.history?.push(
+        new SelectionActionEntry(
+          "Select All",
+          before?.data.byteLength ?? 0,
+          () => {
+            this.clearMask();
+            if (beforeBounds && before) {
+              const rect = toRect(beforeBounds);
+              this.maskContext.putImageData(before, rect.x, rect.y);
+              this.bounds = beforeBounds;
+              this.notify();
+            } else {
+              this.bounds = null;
+              this.notify();
+            }
+          },
+          () => {
+            this.fillMaskWhite();
+            this.bounds = { x: 0, y: 0, w: this.width, h: this.height };
+            this.notify();
+          },
+        ),
+      );
+    }
     return true;
   }
 
@@ -177,43 +197,55 @@ export class Selection {
   }
 
   invert(record = true): boolean {
-    const rect: Rect = {
-      x: 0,
-      y: 0,
-      width: this.width,
-      height: this.height,
-    };
     const beforeBounds = this.bounds;
-    const before = this.readRegion(rect);
+    const fullDocument =
+      beforeBounds !== null &&
+      beforeBounds.x === 0 &&
+      beforeBounds.y === 0 &&
+      beforeBounds.w === this.width &&
+      beforeBounds.h === this.height;
 
-    // Keep the old mask in the scratch canvas before filling white, then
-    // subtract it so every pixel ends up at 1 - oldAlpha.
-    this.copyMaskToTemp();
-    const context = this.maskContext;
-    context.save();
-    context.setTransform(1, 0, 0, 1, 0, 0);
-    context.globalAlpha = 1;
-    context.globalCompositeOperation = "source-over";
-    context.filter = "none";
-    context.fillStyle = "#ffffff";
-    context.fillRect(0, 0, this.width, this.height);
-    context.globalCompositeOperation = "destination-out";
-    context.drawImage(this.temp, 0, 0);
-    context.restore();
+    if (beforeBounds && !fullDocument) {
+      // Outside the old bounds the mask is empty, so inversion turns the
+      // whole document into the selection. Only the old bounds need reading
+      // and inverting; filling white covers the rest.
+      const rect = toRect(beforeBounds);
+      const region = this.readRegion(rect);
+      this.fillMaskWhite();
+      const data = region.data;
+      for (let i = 3; i < data.length; i += 4) {
+        data[i] = 255 - data[i];
+      }
+      this.maskContext.putImageData(region, rect.x, rect.y);
+      this.bounds = { x: 0, y: 0, w: this.width, h: this.height };
+    } else {
+      const image = this.maskContext.getImageData(
+        0,
+        0,
+        this.width,
+        this.height,
+      );
+      const data = image.data;
+      for (let i = 3; i < data.length; i += 4) {
+        data[i] = 255 - data[i];
+      }
+      this.maskContext.putImageData(image, 0, 0);
+      this.bounds = fullDocument
+        ? boundsFromImage(image, 0, 0)
+        : { x: 0, y: 0, w: this.width, h: this.height };
+    }
 
-    const after = this.readRegion(rect);
-    const newBounds = boundsFromImage(after, 0, 0);
-    this.bounds = newBounds;
     this.notify();
-    this.record(
-      "Invert Selection",
-      rect,
-      before,
-      after,
-      beforeBounds,
-      newBounds,
-      record,
-    );
+    if (record) {
+      this.history?.push(
+        new SelectionActionEntry(
+          "Invert Selection",
+          0,
+          () => this.invert(false),
+          () => this.invert(false),
+        ),
+      );
+    }
     return true;
   }
 
@@ -223,58 +255,233 @@ export class Selection {
    */
   feather(radiusPx: number, record = true): boolean {
     if (!Number.isFinite(radiusPx) || radiusPx <= 0) return false;
-    if (this.isEmpty()) return false;
+    const beforeBounds = this.bounds;
+    if (!beforeBounds) return false;
 
     const radius = Math.min(500, radiusPx);
-    const rect: Rect = {
-      x: 0,
-      y: 0,
-      width: this.width,
-      height: this.height,
-    };
-    const beforeBounds = this.bounds;
-    const before = this.readRegion(rect);
+    const rect = featherRect(beforeBounds, radius, this.width, this.height);
+    const before =
+      record && this.history ? this.readRegion(rect) : null;
+    const solid = before !== null && isSolidImage(before);
+    const newBounds = this.applyFeather(
+      radius,
+      rect,
+      beforeBounds,
+      solid,
+    );
+
+    if (record && this.history && before) {
+      this.history.push(
+        new SelectionActionEntry(
+          "Feather Selection",
+          before.data.byteLength,
+          () => {
+            this.maskContext.putImageData(before, rect.x, rect.y);
+            this.bounds = beforeBounds;
+            this.notify();
+          },
+          () => {
+            this.feather(radius, false);
+          },
+        ),
+      );
+    }
+    return newBounds !== null;
+  }
+
+  /** Applies the blur and updates bounds without touching history. */
+  private applyFeather(
+    radius: number,
+    rect: Rect,
+    beforeBounds: SelectionBounds,
+    solid: boolean,
+  ): SelectionBounds | null {
+    const fullDocument =
+      beforeBounds.x === 0 &&
+      beforeBounds.y === 0 &&
+      beforeBounds.w === this.width &&
+      beforeBounds.h === this.height;
+    let newBounds: SelectionBounds | null;
 
     if (this.supportsFilter()) {
-      this.tempContext.save();
-      this.tempContext.setTransform(1, 0, 0, 1, 0, 0);
-      this.tempContext.globalAlpha = 1;
-      this.tempContext.globalCompositeOperation = "source-over";
-      this.tempContext.clearRect(0, 0, this.width, this.height);
-      this.tempContext.filter = `blur(${radius}px)`;
-      this.tempContext.drawImage(this.mask, 0, 0);
-      this.tempContext.filter = "none";
-      this.tempContext.restore();
+      const maxSide = Math.max(rect.width, rect.height);
+      if (maxSide > FEATHER_MAX_DIMENSION) {
+        // Large feathers are downsampled, blurred at scaled radius, then drawn
+        // back up. This keeps radius work bounded on 4096 masks.
+        const scale = FEATHER_MAX_DIMENSION / maxSide;
+        const smallWidth = Math.max(1, Math.round(rect.width * scale));
+        const smallHeight = Math.max(1, Math.round(rect.height * scale));
+        const canvases = this.ensureFeatherCanvases(
+          smallWidth,
+          smallHeight,
+        );
 
-      const context = this.maskContext;
-      context.save();
-      context.setTransform(1, 0, 0, 1, 0, 0);
-      context.globalAlpha = 1;
-      context.globalCompositeOperation = "source-over";
-      context.filter = "none";
-      context.clearRect(0, 0, this.width, this.height);
-      context.drawImage(this.temp, 0, 0);
-      context.restore();
+        if (canvases) {
+          const { source, sourceContext, blurContext } = canvases;
+          sourceContext.save();
+          sourceContext.setTransform(1, 0, 0, 1, 0, 0);
+          sourceContext.globalAlpha = 1;
+          sourceContext.globalCompositeOperation = "source-over";
+          sourceContext.filter = "none";
+          sourceContext.clearRect(0, 0, smallWidth, smallHeight);
+          sourceContext.imageSmoothingEnabled = true;
+          sourceContext.imageSmoothingQuality = "high";
+          sourceContext.drawImage(
+            this.mask,
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+            0,
+            0,
+            smallWidth,
+            smallHeight,
+          );
+          sourceContext.restore();
+
+          blurContext.save();
+          blurContext.setTransform(1, 0, 0, 1, 0, 0);
+          blurContext.globalAlpha = 1;
+          blurContext.globalCompositeOperation = "source-over";
+          blurContext.clearRect(0, 0, smallWidth, smallHeight);
+          blurContext.filter = `blur(${Math.max(
+            0.5,
+            radius * scale,
+          )}px)`;
+          blurContext.drawImage(source, 0, 0);
+          blurContext.filter = "none";
+          blurContext.restore();
+
+          if (!fullDocument) {
+            const small = blurContext.getImageData(
+              0,
+              0,
+              smallWidth,
+              smallHeight,
+            );
+            const smallBounds = boundsFromImage(small, 0, 0);
+            newBounds = smallBounds
+              ? mapFeatherBounds(
+                  smallBounds,
+                  rect,
+                  smallWidth,
+                  smallHeight,
+                  this.width,
+                  this.height,
+                )
+              : null;
+            const full = this.featherOutputFor(rect.width, rect.height);
+            scaleAlphaNearest(small, full);
+            this.maskContext.putImageData(full, rect.x, rect.y);
+          } else {
+            newBounds = beforeBounds;
+            const small = blurContext.getImageData(
+              0,
+              0,
+              smallWidth,
+              smallHeight,
+            );
+            const full = this.featherOutputFor(rect.width, rect.height);
+            if (solid) {
+              const band = Math.min(
+                Math.floor(Math.min(rect.width, rect.height) / 2),
+                Math.max(1, Math.ceil(radius * 3)),
+              );
+              fillFeatherBands(small, full, band);
+              const context = this.maskContext;
+              context.putImageData(
+                full,
+                rect.x,
+                rect.y,
+                0,
+                0,
+                band,
+                rect.height,
+              );
+              context.putImageData(
+                full,
+                rect.x,
+                rect.y,
+                rect.width - band,
+                0,
+                band,
+                rect.height,
+              );
+              context.putImageData(
+                full,
+                rect.x,
+                rect.y,
+                0,
+                0,
+                rect.width,
+                band,
+              );
+              context.putImageData(
+                full,
+                rect.x,
+                rect.y,
+                0,
+                rect.height - band,
+                rect.width,
+                band,
+              );
+            } else {
+              scaleAlphaNearest(small, full);
+              this.maskContext.putImageData(full, rect.x, rect.y);
+            }
+          }
+        } else {
+          const working = this.readRegion(rect);
+          this.boxBlurAlpha(working, radius);
+          this.maskContext.putImageData(working, rect.x, rect.y);
+          newBounds = fullDocument
+            ? beforeBounds
+            : boundsFromImage(working, rect.x, rect.y);
+        }
+      } else {
+        const tempContext = this.tempContext;
+        tempContext.save();
+        tempContext.setTransform(1, 0, 0, 1, 0, 0);
+        tempContext.globalAlpha = 1;
+        tempContext.globalCompositeOperation = "source-over";
+        tempContext.clearRect(rect.x, rect.y, rect.width, rect.height);
+        tempContext.filter = `blur(${radius}px)`;
+        tempContext.drawImage(
+          this.mask,
+          rect.x,
+          rect.y,
+          rect.width,
+          rect.height,
+          rect.x,
+          rect.y,
+          rect.width,
+          rect.height,
+        );
+        tempContext.filter = "none";
+        const after = tempContext.getImageData(
+          rect.x,
+          rect.y,
+          rect.width,
+          rect.height,
+        );
+        tempContext.restore();
+        this.maskContext.putImageData(after, rect.x, rect.y);
+        newBounds = fullDocument
+          ? beforeBounds
+          : boundsFromImage(after, rect.x, rect.y);
+      }
     } else {
       const working = this.readRegion(rect);
       this.boxBlurAlpha(working, radius);
-      this.maskContext.putImageData(working, 0, 0);
+      this.maskContext.putImageData(working, rect.x, rect.y);
+      newBounds = fullDocument
+        ? beforeBounds
+        : boundsFromImage(working, rect.x, rect.y);
     }
 
-    const after = this.readRegion(rect);
-    const newBounds = boundsFromImage(after, 0, 0);
     this.bounds = newBounds;
     this.notify();
-    this.record(
-      "Feather Selection",
-      rect,
-      before,
-      after,
-      beforeBounds,
-      newBounds,
-      record,
-    );
-    return true;
+    return newBounds;
   }
 
   /**
@@ -623,15 +830,26 @@ export class Selection {
     context.restore();
   }
 
-  private copyMaskToTemp(): void {
-    const context = this.tempContext;
+  private fillMaskWhite(): void {
+    const context = this.maskContext;
+    context.save();
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.globalAlpha = 1;
+    context.globalCompositeOperation = "source-over";
+    context.filter = "none";
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, this.width, this.height);
+    context.restore();
+  }
+
+  private clearMask(): void {
+    const context = this.maskContext;
     context.save();
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.globalAlpha = 1;
     context.globalCompositeOperation = "source-over";
     context.filter = "none";
     context.clearRect(0, 0, this.width, this.height);
-    context.drawImage(this.mask, 0, 0);
     context.restore();
   }
 
@@ -701,6 +919,55 @@ export class Selection {
     this.wandStack[this.wandTop++] = y;
   }
 
+  private featherOutputFor(width: number, height: number): ImageData {
+    if (
+      !this.featherOutput ||
+      this.featherOutput.width !== width ||
+      this.featherOutput.height !== height
+    ) {
+      this.featherOutput = this.maskContext.createImageData(width, height);
+    }
+    return this.featherOutput;
+  }
+
+  private ensureFeatherCanvases(
+    width: number,
+    height: number,
+  ):
+    | {
+        source: OffscreenCanvas;
+        sourceContext: OffscreenCanvasRenderingContext2D;
+        blur: OffscreenCanvas;
+        blurContext: OffscreenCanvasRenderingContext2D;
+      }
+    | null {
+    if (
+      !this.featherSource ||
+      this.featherSource.width !== width ||
+      this.featherSource.height !== height
+    ) {
+      this.featherSource = new OffscreenCanvas(width, height);
+    }
+    if (
+      !this.featherBlur ||
+      this.featherBlur.width !== width ||
+      this.featherBlur.height !== height
+    ) {
+      this.featherBlur = new OffscreenCanvas(width, height);
+    }
+
+    const sourceContext = this.featherSource.getContext("2d");
+    const blurContext = this.featherBlur.getContext("2d");
+    if (!sourceContext || !blurContext) return null;
+
+    return {
+      source: this.featherSource,
+      sourceContext,
+      blur: this.featherBlur,
+      blurContext,
+    };
+  }
+
   private supportsFilter(): boolean {
     if (this.filterSupport !== null) return this.filterSupport;
 
@@ -736,8 +1003,8 @@ export class Selection {
   }
 
   private boxBlurAlpha(image: ImageData, radiusPx: number): void {
-    const width = this.width;
-    const height = this.height;
+    const width = image.width;
+    const height = image.height;
     const data = image.data;
     const radius = Math.max(1, Math.round(radiusPx));
 
@@ -912,6 +1179,33 @@ export class Selection {
   }
 }
 
+class SelectionActionEntry implements HistoryEntry {
+  readonly label: string;
+  readonly bytes: number;
+  private readonly undoAction: () => void;
+  private readonly redoAction: () => void;
+
+  constructor(
+    label: string,
+    bytes: number,
+    undoAction: () => void,
+    redoAction: () => void,
+  ) {
+    this.label = label;
+    this.bytes = bytes;
+    this.undoAction = undoAction;
+    this.redoAction = redoAction;
+  }
+
+  undo(): void {
+    this.undoAction();
+  }
+
+  redo(): void {
+    this.redoAction();
+  }
+}
+
 class SelectionEntry implements HistoryEntry {
   readonly label: string;
   readonly bytes: number;
@@ -977,6 +1271,153 @@ function unionBounds(
   return { x, y, w: right - x, h: bottom - y };
 }
 
+function featherRect(
+  bounds: SelectionBounds,
+  radius: number,
+  width: number,
+  height: number,
+): Rect {
+  const spread = Math.max(1, Math.ceil(radius * 3));
+  const left = Math.max(0, bounds.x - spread);
+  const top = Math.max(0, bounds.y - spread);
+  const right = Math.min(width, bounds.x + bounds.w + spread);
+  const bottom = Math.min(height, bounds.y + bounds.h + spread);
+  return {
+    x: left,
+    y: top,
+    width: Math.max(1, right - left),
+    height: Math.max(1, bottom - top),
+  };
+}
+
+/** True when every pixel is fully opaque (full-document selection). */
+function isSolidImage(image: ImageData): boolean {
+  const words = new Uint32Array(
+    image.data.buffer,
+    image.data.byteOffset,
+    image.width * image.height,
+  );
+  for (let i = 0; i < words.length; i++) {
+    if (words[i] < 0xff000000) return false;
+  }
+  return true;
+}
+
+/** Fills only the four border bands of a full-document feather output. */
+function fillFeatherBands(
+  source: ImageData,
+  target: ImageData,
+  band: number,
+): void {
+  const sourceWidth = source.width;
+  const sourceHeight = source.height;
+  const targetWidth = target.width;
+  const targetHeight = target.height;
+  const src = source.data;
+  const dst = target.data;
+
+  const xMap = new Int32Array(targetWidth);
+  for (let x = 0; x < targetWidth; x++) {
+    xMap[x] =
+      Math.min(
+        sourceWidth - 1,
+        Math.floor((x * sourceWidth) / targetWidth),
+      ) * 4;
+  }
+
+  const fillRow = (y: number, startX: number, endX: number): void => {
+    const sourceY = Math.min(
+      sourceHeight - 1,
+      Math.floor((y * sourceHeight) / targetHeight),
+    );
+    const sourceRow = sourceY * sourceWidth * 4;
+    let destIndex = (y * targetWidth + startX) * 4;
+    for (let x = startX; x < endX; x++) {
+      const alpha = src[sourceRow + xMap[x] + 3];
+      dst[destIndex] = 255;
+      dst[destIndex + 1] = 255;
+      dst[destIndex + 2] = 255;
+      dst[destIndex + 3] = alpha;
+      destIndex += 4;
+    }
+  };
+
+  for (let y = 0; y < targetHeight; y++) {
+    fillRow(y, 0, band);
+    fillRow(y, targetWidth - band, targetWidth);
+  }
+  for (let y = 0; y < band; y++) {
+    fillRow(y, 0, targetWidth);
+  }
+  for (let y = targetHeight - band; y < targetHeight; y++) {
+    fillRow(y, 0, targetWidth);
+  }
+}
+
+/** Nearest-neighbour alpha upscale; RGB is forced white for the mask contract. */
+function scaleAlphaNearest(source: ImageData, target: ImageData): void {
+  const sourceWidth = source.width;
+  const sourceHeight = source.height;
+  const targetWidth = target.width;
+  const targetHeight = target.height;
+  const src = source.data;
+  const dst = target.data;
+
+  const xMap = new Int32Array(targetWidth);
+  for (let x = 0; x < targetWidth; x++) {
+    const sourceX = Math.min(
+      sourceWidth - 1,
+      Math.floor((x * sourceWidth) / targetWidth),
+    );
+    xMap[x] = sourceX * 4;
+  }
+
+  for (let y = 0; y < targetHeight; y++) {
+    const sourceY = Math.min(
+      sourceHeight - 1,
+      Math.floor((y * sourceHeight) / targetHeight),
+    );
+    const sourceRow = sourceY * sourceWidth * 4;
+    let destIndex = y * targetWidth * 4;
+    for (let x = 0; x < targetWidth; x++) {
+      const alpha = src[sourceRow + xMap[x] + 3];
+      dst[destIndex] = 255;
+      dst[destIndex + 1] = 255;
+      dst[destIndex + 2] = 255;
+      dst[destIndex + 3] = alpha;
+      destIndex += 4;
+    }
+  }
+}
+
+function mapFeatherBounds(
+  small: SelectionBounds,
+  rect: Rect,
+  smallWidth: number,
+  smallHeight: number,
+  width: number,
+  height: number,
+): SelectionBounds {
+  const scaleX = rect.width / smallWidth;
+  const scaleY = rect.height / smallHeight;
+  let left = rect.x + Math.floor(small.x * scaleX);
+  let top = rect.y + Math.floor(small.y * scaleY);
+  let right = rect.x + Math.ceil((small.x + small.w) * scaleX);
+  let bottom = rect.y + Math.ceil((small.y + small.h) * scaleY);
+
+  left = Math.max(0, Math.min(width - 1, left));
+  top = Math.max(0, Math.min(height - 1, top));
+  right = Math.max(left + 1, Math.min(width, right));
+  bottom = Math.max(top + 1, Math.min(height, bottom));
+
+  return {
+    x: left,
+    y: top,
+    w: right - left,
+    h: bottom - top,
+  };
+}
+
 /** Bounds of alpha > 0 in a document-sized mask canvas. */
 export function scanMaskBounds(
   canvas: OffscreenCanvas,
@@ -995,6 +1436,13 @@ function boundsFromImage(
   const width = image.width;
   const height = image.height;
   const data = image.data;
+  // Alpha lives in the high byte of each little-endian RGBA word. Scanning
+  // 32-bit words is markedly faster than four-byte indexing for 4096 masks.
+  const words = new Uint32Array(
+    data.buffer,
+    data.byteOffset,
+    width * height,
+  );
 
   let minX = width;
   let minY = height;
@@ -1002,14 +1450,19 @@ function boundsFromImage(
   let maxY = -1;
 
   for (let y = 0; y < height; y++) {
-    const base = y * width * 4;
+    const row = y * width;
+    let rowMin = -1;
+    let rowMax = -1;
     for (let x = 0; x < width; x++) {
-      if (data[base + x * 4 + 3] === 0) continue;
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-      if (y < minY) minY = y;
-      if (y > maxY) maxY = y;
+      if (words[row + x] >>> 24 === 0) continue;
+      if (rowMin < 0) rowMin = x;
+      rowMax = x;
     }
+    if (rowMin < 0) continue;
+    if (rowMin < minX) minX = rowMin;
+    if (rowMax > maxX) maxX = rowMax;
+    if (y < minY) minY = y;
+    maxY = y;
   }
 
   if (maxX < 0) return null;
