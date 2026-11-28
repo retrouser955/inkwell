@@ -416,6 +416,11 @@
           "$lib/dev/flipSelfTest"
         );
         runFlipSelfTest();
+
+        const { runStabilizerSelfTest } = await import(
+          "$lib/dev/stabilizerSelfTest"
+        );
+        runStabilizerSelfTest();
       })().catch((error: unknown) => {
         console.error("[self-test]", error);
       });

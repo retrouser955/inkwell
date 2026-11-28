@@ -70,6 +70,13 @@ Android tablets.
   cursor.
 - Pen and mouse drawing; touch gestures for pan, pinch zoom, rotate,
   two-finger tap undo, and three-finger tap redo.
+- A standalone stroke stabilizer in `src/lib/engine/stabilizer.ts` with off,
+  time-based EMA, weighted moving average, and rope modes, light pressure/tilt
+  smoothing, midpoint curve rounding, and pointer-up catch-up. It is not wired
+  into drawing yet.
+- A dev-only stabilizer self-test that feeds a noisy 240 Hz circle through every
+  mode at four amounts and checks jitter reduction, catch-up accuracy, buffer
+  reuse, and duplicate/NaN handling.
 
 ## Requirements
 
@@ -500,3 +507,31 @@ lockfile integrity command.
   FNV hashes for double flips, moves a single pixel to `(width - 1 - x, y)` and
   `(x, height - 1 - y)`, and interleaves a `StrokeEntry` before and after a flip
   to prove undo and redo restore the right orientation.
+- The stabilizer is standalone for now: `src/lib/engine/stabilizer.ts` exports
+  `Stabilizer`, `StabilizerMode`, `StabilizerSettings`, and `StabPoint`, but no
+  input path calls it yet. It works in screen space and knows nothing about the
+  document or the brush.
+- `out` is a 384-point buffer allocated in the constructor. `add()` never
+  allocates: it overwrites the buffer and exposes `out[0 .. outCount)`. Rope
+  movement is interpolated every 4 px, capped at 64 steps per sample, so worst
+  case output (64 x 4 curve points plus catch-up) still fits. Emitted points
+  that repeat the previous position within 0.001 px are dropped.
+- Position filters follow the spec: smooth uses
+  `tau = amount^1.5 * 0.15 s`, average uses `1 + round(amount * 24)` points with
+  linear weights favouring newer samples, and rope uses
+  `amount^1.3 * 150 px`. Pressure and tilt always use a 0.02 s EMA in non-off
+  modes. Sample `dt` is clamped to 1..50 ms and non-finite input is ignored.
+- Curve rounding emits 2-4 points per filtered segment (2 for short segments,
+  +1 at 16 px, +1 at 32 px) on a quadratic from the previous segment midpoint to
+  the new one, with the previous filtered point as control. Skipped when the
+  effective mode is off.
+- `end()` with catch-up eases from the last emitted point (not the filtered
+  point, so there is no jump) to the last raw sample over 1-12 steps using
+  quadratic ease-out, and converges pressure/tilt to the last raw values. With
+  catch-up off it emits nothing.
+- The stabilizer self-test uses 48,000 samples (4 revolutions at 240 Hz) and
+  measures only the second half so the filters settle. "Mean jitter" is the mean
+  absolute radial deviation from that run's mean radius, which removes the
+  constant corner-cutting lag of smooth/rope so it measures noise only.
+  "End-point error" is the distance from the final output to the last raw
+  sample. It runs on an isolated stabilizer from `?selftest` or F3.
