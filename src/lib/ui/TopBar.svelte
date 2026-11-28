@@ -9,37 +9,13 @@
   import LayersPanel from "./LayersPanel.svelte";
   import StabilizationPopover from "./StabilizationPopover.svelte";
   import type { StabilizerMode } from "$lib/engine/stabilizer";
-  import type { SelectShape } from "$lib/engine/selection/selectTool";
-  import type { SelectMode } from "$lib/engine/selection/selection";
-
-  const SELECT_SHAPES: readonly { id: SelectShape; label: string }[] = [
-    { id: "rect", label: "Rect" },
-    { id: "ellipse", label: "Ellipse" },
-    { id: "lasso", label: "Lasso" },
-    { id: "wand", label: "Wand" },
-  ];
-
-  const SELECT_MODES: readonly { id: SelectMode; label: string }[] = [
-    { id: "replace", label: "Rep" },
-    { id: "add", label: "Add" },
-    { id: "subtract", label: "Sub" },
-    { id: "intersect", label: "Int" },
-  ];
 
   interface Props {
     canUndo: boolean;
     canRedo: boolean;
-    hasSelection: boolean;
     onUndo: () => void;
     onRedo: () => void;
     onNotice: (message: string) => void;
-    onSelectAll: () => void;
-    onDeselect: () => void;
-    onInvertSelection: () => void;
-    onBeginTransform: () => void;
-    onTransformDone: () => void;
-    onTransformCancel: () => void;
-    onTransformFlip: (axis: "h" | "v") => void;
     onOpenGallery?: () => void;
     onExportPng: (background: ImageBackground) => Promise<string | null>;
     onExportJpg: (quality: number) => Promise<string | null>;
@@ -49,17 +25,9 @@
   let {
     canUndo,
     canRedo,
-    hasSelection,
     onUndo,
     onRedo,
     onNotice,
-    onSelectAll,
-    onDeselect,
-    onInvertSelection,
-    onBeginTransform,
-    onTransformDone,
-    onTransformCancel,
-    onTransformFlip,
     onOpenGallery = () => {},
     onExportPng,
     onExportJpg,
@@ -225,175 +193,16 @@
       </svg>
     </button>
 
-    <div
-      class="select-debug"
-      role="toolbar"
-      aria-label="Selection tools"
-      tabindex="-1"
-      onpointerup={(event) => {
-        const target = event.target;
-        const button =
-          target instanceof Element ? target.closest("button") : null;
-        button?.blur();
-      }}
+    <button
+      type="button"
+      class="text-button select-tool-button"
+      class:active={tools.tool === "select"}
+      aria-pressed={tools.tool === "select"}
+      title="Selection tools"
+      onclick={activateSelect}
     >
-      <button
-        type="button"
-        class="chip-button select-toggle"
-        class:active={tools.tool === "select"}
-        aria-pressed={tools.tool === "select"}
-        title="Select tool"
-        onclick={activateSelect}
-      >
-        Select
-      </button>
-
-      {#if tools.tool === "select"}
-        <div class="chip-row" aria-label="Selection shape">
-          {#each SELECT_SHAPES as shape (shape.id)}
-            <button
-              type="button"
-              class="chip-button"
-              class:active={tools.selectShape === shape.id}
-              aria-pressed={tools.selectShape === shape.id}
-              onclick={() => {
-                tools.selectShape = shape.id;
-                activateSelect();
-              }}
-            >
-              {shape.label}
-            </button>
-          {/each}
-        </div>
-
-        <div class="chip-row" aria-label="Selection mode">
-          {#each SELECT_MODES as mode (mode.id)}
-            <button
-              type="button"
-              class="chip-button mode"
-              class:active={tools.selectMode === mode.id}
-              aria-pressed={tools.selectMode === mode.id}
-              onclick={() => {
-                tools.selectMode = mode.id;
-                activateSelect();
-              }}
-            >
-              {mode.label}
-            </button>
-          {/each}
-        </div>
-
-        <div class="chip-row">
-          <button
-            type="button"
-            class="chip-button action"
-            onclick={onDeselect}
-          >
-            Deselect
-          </button>
-          <button
-            type="button"
-            class="chip-button action"
-            onclick={onSelectAll}
-          >
-            All
-          </button>
-          <button
-            type="button"
-            class="chip-button action"
-            onclick={onInvertSelection}
-          >
-            Invert
-          </button>
-        </div>
-      {/if}
-    </div>
-
-    <div
-      class="transform-debug"
-      role="toolbar"
-      aria-label="Transform tools"
-      tabindex="-1"
-      onpointerup={(event) => {
-        const target = event.target;
-        const button =
-          target instanceof Element ? target.closest("button") : null;
-        button?.blur();
-      }}
-    >
-      <button
-        type="button"
-        class="chip-button select-toggle"
-        class:active={tools.tool === "transform"}
-        aria-pressed={tools.tool === "transform"}
-        title="Transform selection"
-        disabled={!hasSelection && tools.tool !== "transform"}
-        onclick={onBeginTransform}
-      >
-        Transform
-      </button>
-
-      {#if tools.tool === "transform"}
-        <div class="chip-row" aria-label="Transform options">
-          <button
-            type="button"
-            class="chip-button"
-            class:active={tools.transformUniform}
-            aria-pressed={tools.transformUniform}
-            onclick={() => {
-              tools.transformUniform = !tools.transformUniform;
-            }}
-          >
-            Uniform
-          </button>
-          <button
-            type="button"
-            class="chip-button"
-            class:active={tools.transformSnap}
-            aria-pressed={tools.transformSnap}
-            onclick={() => {
-              tools.transformSnap = !tools.transformSnap;
-            }}
-          >
-            Snap
-          </button>
-        </div>
-
-        <div class="chip-row" aria-label="Flip floating content">
-          <button
-            type="button"
-            class="chip-button"
-            onclick={() => onTransformFlip("h")}
-          >
-            Flip H
-          </button>
-          <button
-            type="button"
-            class="chip-button"
-            onclick={() => onTransformFlip("v")}
-          >
-            Flip V
-          </button>
-        </div>
-
-        <div class="chip-row">
-          <button
-            type="button"
-            class="chip-button action"
-            onclick={onTransformDone}
-          >
-            Done
-          </button>
-          <button
-            type="button"
-            class="chip-button action"
-            onclick={onTransformCancel}
-          >
-            Cancel
-          </button>
-        </div>
-      {/if}
-    </div>
+      Select
+    </button>
 
     <div class="stab-anchor" bind:this={stabAnchorElement}>
       <button
@@ -601,79 +410,6 @@
     align-items: center;
   }
 
-  .select-debug {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-  }
-
-  .transform-debug {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-  }
-
-  .chip-row {
-    display: flex;
-    gap: 2px;
-    padding: 2px;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 8px;
-    background-color: rgba(255, 255, 255, 0.04);
-  }
-
-  .chip-button {
-    min-width: 32px;
-    height: 28px;
-    padding: 0 6px;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: rgba(255, 255, 255, 0.72);
-    font-size: 11px;
-    font-weight: 500;
-    white-space: nowrap;
-    cursor: pointer;
-    touch-action: manipulation;
-  }
-
-  .chip-button:hover {
-    background-color: rgba(255, 255, 255, 0.1);
-  }
-
-  .chip-button:disabled {
-    opacity: 0.35;
-    cursor: default;
-  }
-
-  .chip-button:disabled:hover {
-    background: transparent;
-  }
-
-  .chip-button.active {
-    background-color: rgba(255, 255, 255, 0.2);
-    color: #ffffff;
-  }
-
-  .select-toggle {
-    height: 32px;
-    padding: 0 10px;
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    border-radius: 8px;
-    font-size: 12px;
-  }
-
-  .chip-button.mode {
-    min-width: 28px;
-    padding: 0 4px;
-    font-size: 10px;
-  }
-
-  .chip-button.action {
-    min-width: 0;
-    font-size: 10px;
-  }
-
   .spacer {
     flex: 1;
   }
@@ -715,6 +451,16 @@
 
   .text-button:hover {
     background-color: rgba(255, 255, 255, 0.08);
+  }
+
+  .text-button.active {
+    border-color: rgba(255, 255, 255, 0.3);
+    background-color: rgba(255, 255, 255, 0.18);
+    color: #ffffff;
+  }
+
+  .select-tool-button {
+    height: 40px;
   }
 
   .icon-button,

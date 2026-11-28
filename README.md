@@ -100,6 +100,17 @@ Android tablets.
   eight handles plus a rotate handle, flip H/V, nudge with arrow keys, and
   commit or cancel. Commit updates the layer and selection mask in one undoable
   step; cancel restores the layer exactly.
+- A bottom-center selection bar with rect/ellipse/lasso/wand shapes, four
+  combine modes, wand tolerance/contiguity/sample controls, select all,
+  deselect, invert, feather, transform, and an Edit menu for clear, fill, cut,
+  copy, paste, and duplicate-to-layer. While transforming it switches to
+  uniform/snap/flip/cancel/done controls.
+- Clipboard edit operations for selections: clear pixels, fill with the current
+  color, copy (in-app plus best-effort PNG system clipboard), cut as one history
+  entry, paste into a new layer centered on the view, and duplicate selected
+  pixels to a new layer. Selection and edit shortcuts are wired for select all,
+  deselect, invert, copy, cut, paste, clear, transform, wand, marquee, brush,
+  and eraser.
 
 ## Requirements
 
@@ -687,10 +698,9 @@ lockfile integrity command.
   a selection exists, so history snapshots never include unselected pixels.
   Fully outside-selection strokes produce an empty clipped buffer and no
   history entry.
-- The temporary top-bar selection group shows Select plus Rect/Ellipse/Lasso/
-  Wand shape buttons, Rep/Add/Sub/Int mode buttons, and Deselect/All/Invert
-  actions while the select tool is active. The canvas switches to a crosshair
-  and the brush-size cursor is hidden.
+- With the select tool active the canvas uses a crosshair and the brush-size
+  cursor is hidden; pointer drawing is suppressed until a drawing tool is
+  selected again.
 - `src/lib/engine/selection/transform.ts` holds `FloatingSelection`: a canvas
   cropped to the selection bounds, its source rect, an affine matrix mapping
   cropped-canvas coordinates to document coordinates, the source layer id, and
@@ -723,6 +733,36 @@ lockfile integrity command.
   project dirty but do not schedule a save. A manual or forced save commits the
   transform first and then saves. The commit's final change schedules the next
   autosave.
-- The top bar shows a Transform button (disabled without a selection) and,
-  while transforming, Uniform, Snap, Flip H, Flip V, Done, and Cancel chips.
-  Selecting any other tool auto-commits through the tool-change effect.
+- While transforming, the selection bar replaces its contents with Uniform,
+  Snap, Flip H, Flip V, Cancel, and Done. Selecting any other tool
+  auto-commits through the tool-change effect.
+- The proper selection UI is `SelectionBar.svelte`, anchored bottom-center and
+  shown while the select tool is active, a selection exists, or a transform is
+  active. The top bar keeps only a compact Select button for entering selection
+  mode; the previous temporary shape/mode/transform chips were removed. The UI
+  wrapper stays pointer-events none and only the bar's own box opts in.
+- Selection edit operations live on Document. Clear, fill, and cut snapshot only
+  the selection bounds, and cut stores its before/after in one entry. Read-only
+  copy and duplicate work on locked/hidden layers; pixel edits refuse them.
+  Clear and cut also refuse alpha-locked layers, while fill uses `source-atop`.
+- The clipboard is app-level (`selection/clipboard.ts`) so it survives document
+  switches. It stores a cropped OffscreenCanvas; writing the PNG to the system
+  clipboard is best-effort and failures are ignored.
+- Paste creates a layer above the active one, positions the clipboard around the
+  viewport center (clamped to remain partly on-canvas), replaces the selection
+  with the pasted alpha, pushes one combined paste+selection history entry, and
+  starts a transform immediately. Cancelling that transform restores the pasted
+  layer; undoing the paste removes the layer and restores the previous
+  selection. Duplicate-to-layer pushes one layer-insertion entry.
+- Feather opens a small popover with a 0-100 px slider; the range `change` event
+  applies it on release. Edit is an overflow menu with 44 px rows.
+- Shortcuts: Ctrl/Cmd+A select all, Ctrl/Cmd+D deselect, Ctrl/Cmd+Shift+I
+  invert, Ctrl/Cmd+C/X/V copy/cut/paste, Delete clears selected pixels (or the
+  layer when nothing is selected), and Ctrl/Cmd+T transforms. Plain W selects
+  the wand, M selects the rectangular marquee, B the brush, and E the eraser.
+  These do not overlap the existing Ctrl+Shift+H/V/N/J/E flips and layer
+  shortcuts. Selecting a drawing tool leaves the selection alive, so strokes
+  continue to clip to it.
+- Every successful edit action uses the shared toast, including "Selection
+  cleared", "Copied", "Cut", "Pasted as new layer", "Duplicated to new layer",
+  and "Selection feathered". Refusals come from Document notices.

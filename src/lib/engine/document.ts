@@ -13,6 +13,11 @@ import type { CompositeBuffers } from "./renderer";
 import { scanMaskBounds, Selection } from "./selection/selection";
 import type { SelectMode, SelectionSource } from "./selection/selection";
 import type { SelectionPreview } from "./selection/selectTool";
+import {
+  getSelectionClipboard,
+  setSelectionClipboard,
+  writeSelectionPngToSystemClipboard,
+} from "./selection/clipboard";
 import { FloatingSelection } from "./selection/transform";
 import type { TransformRect } from "./selection/transform";
 
@@ -598,6 +603,492 @@ export class Document {
       contiguous,
       mode,
     );
+  }
+
+  /**
+   * Erases the masked pixels on the active layer. Partial mask alpha is
+   * respected through destination-out and the whole edit is one history entry.
+   */
+  clearSelection(): boolean {
+    this.ensureTransformCommitted();
+    const bounds = this.selection.bounds;
+    if (!bounds) {
+      this.emitNotice("Nothing selected");
+      return false;
+    }
+
+    const layer = this.activeLayer;
+    if (layer.locked) {
+      this.emitNotice("Layer is locked");
+      return false;
+    }
+    if (!layer.visible) {
+      this.emitNotice("Layer is hidden");
+      return false;
+    }
+    if (layer.alphaLock) {
+      this.emitNotice("Alpha lock blocks erasing");
+      return false;
+    }
+
+    const context = layer.canvas.getContext("2d");
+    if (!context) return false;
+
+    const rect = rectFromSelectionBounds(bounds);
+    const before = context.getImageData(
+      rect.x,
+      rect.y,
+      rect.width,
+      rect.height,
+    );
+
+    context.save();
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.globalAlpha = 1;
+    context.globalCompositeOperation = "destination-out";
+    context.drawImage(
+      this.selection.mask,
+      rect.x,
+      rect.y,
+      rect.width,
+      rect.height,
+      rect.x,
+      rect.y,
+      rect.width,
+      rect.height,
+    );
+    context.restore();
+    markLayerDirty(layer);
+
+    const after = context.getImageData(
+      rect.x,
+      rect.y,
+      rect.width,
+      rect.height,
+    );
+    this.pushHistory(
+      new DocumentEditEntry(
+        "Clear Selection",
+        before.data.byteLength + after.data.byteLength,
+        () => {
+          context.putImageData(before, rect.x, rect.y);
+          markLayerDirty(layer);
+        },
+        () => {
+          context.putImageData(after, rect.x, rect.y);
+          markLayerDirty(layer);
+        },
+      ),
+    );
+
+    this.emitChange();
+    return true;
+  }
+
+  /** Fills the masked area with a color, respecting alpha lock. */
+  fillSelection(color: string): boolean {
+    this.ensureTransformCommitted();
+    const bounds = this.selection.bounds;
+    if (!bounds) {
+      this.emitNotice("Nothing selected");
+      return false;
+    }
+
+    const layer = this.activeLayer;
+    if (layer.locked) {
+      this.emitNotice("Layer is locked");
+      return false;
+    }
+    if (!layer.visible) {
+      this.emitNotice("Layer is hidden");
+      return false;
+    }
+
+    const context = layer.canvas.getContext("2d");
+    if (!context) return false;
+
+    const rect = rectFromSelectionBounds(bounds);
+    const before = context.getImageData(
+      rect.x,
+      rect.y,
+      rect.width,
+      rect.height,
+    );
+
+    const fill = new OffscreenCanvas(rect.width, rect.height);
+    const fillContext = fill.getContext("2d");
+    if (!fillContext) return false;
+
+    fillContext.fillStyle = color;
+    fillContext.fillRect(0, 0, rect.width, rect.height);
+    fillContext.globalCompositeOperation = "destination-in";
+    fillContext.drawImage(
+      this.selection.mask,
+      rect.x,
+      rect.y,
+      rect.width,
+      rect.height,
+      0,
+      0,
+      rect.width,
+      rect.height,
+    );
+
+    context.save();
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.globalAlpha = 1;
+    context.globalCompositeOperation = layer.alphaLock
+      ? "source-atop"
+      : "source-over";
+    context.drawImage(fill, rect.x, rect.y);
+    context.restore();
+    markLayerDirty(layer);
+
+    const after = context.getImageData(
+      rect.x,
+      rect.y,
+      rect.width,
+      rect.height,
+    );
+    this.pushHistory(
+      new DocumentEditEntry(
+        "Fill Selection",
+        before.data.byteLength + after.data.byteLength,
+        () => {
+          context.putImageData(before, rect.x, rect.y);
+          markLayerDirty(layer);
+        },
+        () => {
+          context.putImageData(after, rect.x, rect.y);
+          markLayerDirty(layer);
+        },
+      ),
+    );
+
+    this.emitChange();
+    return true;
+  }
+
+  /** Copies masked pixels cropped to the selection bounds. No history. */
+  copySelection(): boolean {
+    this.ensureTransformCommitted();
+    const bounds = this.selection.bounds;
+    if (!bounds) {
+      this.emitNotice("Nothing selected");
+      return false;
+    }
+
+    const layer = this.activeLayer;
+    const canvas = this.cropMaskedPixels(layer, bounds);
+    if (!canvas) return false;
+
+    setSelectionClipboard(canvas);
+    writeSelectionPngToSystemClipboard(canvas);
+    return true;
+  }
+
+  /** Copies and then erases the selected pixels as one history entry. */
+  cutSelection(): boolean {
+    this.ensureTransformCommitted();
+    const bounds = this.selection.bounds;
+    if (!bounds) {
+      this.emitNotice("Nothing selected");
+      return false;
+    }
+
+    const layer = this.activeLayer;
+    if (layer.locked) {
+      this.emitNotice("Layer is locked");
+      return false;
+    }
+    if (!layer.visible) {
+      this.emitNotice("Layer is hidden");
+      return false;
+    }
+    if (layer.alphaLock) {
+      this.emitNotice("Alpha lock blocks erasing");
+      return false;
+    }
+
+    const context = layer.canvas.getContext("2d");
+    if (!context) return false;
+
+    const copied = this.cropMaskedPixels(layer, bounds);
+    if (!copied) return false;
+    setSelectionClipboard(copied);
+    writeSelectionPngToSystemClipboard(copied);
+
+    const rect = rectFromSelectionBounds(bounds);
+    const before = context.getImageData(
+      rect.x,
+      rect.y,
+      rect.width,
+      rect.height,
+    );
+
+    context.save();
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.globalAlpha = 1;
+    context.globalCompositeOperation = "destination-out";
+    context.drawImage(
+      this.selection.mask,
+      rect.x,
+      rect.y,
+      rect.width,
+      rect.height,
+      rect.x,
+      rect.y,
+      rect.width,
+      rect.height,
+    );
+    context.restore();
+    markLayerDirty(layer);
+
+    const after = context.getImageData(
+      rect.x,
+      rect.y,
+      rect.width,
+      rect.height,
+    );
+    this.pushHistory(
+      new DocumentEditEntry(
+        "Cut Selection",
+        before.data.byteLength + after.data.byteLength,
+        () => {
+          context.putImageData(before, rect.x, rect.y);
+          markLayerDirty(layer);
+        },
+        () => {
+          context.putImageData(after, rect.x, rect.y);
+          markLayerDirty(layer);
+        },
+      ),
+    );
+
+    this.emitChange();
+    return true;
+  }
+
+  /**
+   * Pastes the clipboard into a new layer above the active one, centers it on
+   * the supplied document point (or the document center), selects the pasted
+   * pixels, and starts a transform.
+   */
+  pasteClipboard(centerDocX?: number, centerDocY?: number): boolean {
+    this.ensureTransformCommitted();
+    const clipboard = getSelectionClipboard();
+    if (!clipboard) {
+      this.emitNotice("Clipboard is empty");
+      return false;
+    }
+    if (this.layers.length >= MAX_LAYERS) {
+      this.emitNotice("Layer limit reached (20)");
+      return false;
+    }
+
+    const centerX = centerDocX ?? this.width * 0.5;
+    const centerY = centerDocY ?? this.height * 0.5;
+    const pasteX = Math.min(
+      this.width - 1,
+      Math.max(1 - clipboard.width, Math.round(centerX - clipboard.width * 0.5)),
+    );
+    const pasteY = Math.min(
+      this.height - 1,
+      Math.max(1 - clipboard.height, Math.round(centerY - clipboard.height * 0.5)),
+    );
+
+    const layer = this.createTransparentLayer();
+    const layerContext = layer.canvas.getContext("2d");
+    if (!layerContext) return false;
+
+    layerContext.drawImage(clipboard.canvas, pasteX, pasteY);
+    markLayerDirty(layer);
+
+    const source = this.activeLayer;
+    const previousActiveId = source.id;
+    const index = this.indexOf(source.id) + 1;
+    this.layers.splice(index, 0, layer);
+    this.activeLayerId = layer.id;
+
+    const newMask = new OffscreenCanvas(this.width, this.height);
+    const newMaskContext = newMask.getContext("2d");
+    if (!newMaskContext) {
+      this.removeLayerObject(layer.id);
+      this.activeLayerId = this.fallbackActiveId(previousActiveId);
+      return false;
+    }
+    newMaskContext.drawImage(clipboard.canvas, pasteX, pasteY);
+    const newMaskBounds = scanMaskBounds(newMask);
+
+    const oldBounds = this.selection.bounds;
+    const maskRect = unionSelectionRects(
+      oldBounds,
+      newMaskBounds,
+      this.width,
+      this.height,
+    );
+    const maskBefore = maskRect
+      ? this.selection.mask
+          .getContext("2d")
+          ?.getImageData(
+            maskRect.x,
+            maskRect.y,
+            maskRect.width,
+            maskRect.height,
+          ) ?? null
+      : null;
+
+    this.selection.replaceMask(newMask, newMaskBounds);
+
+    const maskAfter = maskRect
+      ? this.selection.mask
+          .getContext("2d")
+          ?.getImageData(
+            maskRect.x,
+            maskRect.y,
+            maskRect.width,
+            maskRect.height,
+          ) ?? null
+      : null;
+
+    this.pushHistory(
+      new DocumentEditEntry(
+        "Paste",
+        (maskBefore?.data.byteLength ?? 0) +
+          (maskAfter?.data.byteLength ?? 0),
+        () => {
+          this.removeLayerObject(layer.id);
+          this.activeLayerId = this.fallbackActiveId(previousActiveId);
+          if (maskRect && maskBefore) {
+            this.selection.restoreRegion(
+              maskBefore,
+              maskRect,
+              oldBounds,
+            );
+          }
+        },
+        () => {
+          this.layers.splice(Math.min(index, this.layers.length), 0, layer);
+          this.activeLayerId = layer.id;
+          if (maskRect && maskAfter) {
+            this.selection.restoreRegion(
+              maskAfter,
+              maskRect,
+              newMaskBounds,
+            );
+          }
+        },
+      ),
+    );
+
+    this.emitChange();
+
+    if (newMaskBounds) this.beginTransform();
+    return true;
+  }
+
+  /** Copies the selected pixels to a new layer in the same place. */
+  duplicateToNewLayer(): boolean {
+    this.ensureTransformCommitted();
+    const bounds = this.selection.bounds;
+    if (!bounds) {
+      this.emitNotice("Nothing selected");
+      return false;
+    }
+    if (this.layers.length >= MAX_LAYERS) {
+      this.emitNotice("Layer limit reached (20)");
+      return false;
+    }
+
+    const source = this.activeLayer;
+    const layer = this.createTransparentLayer();
+    const context = layer.canvas.getContext("2d");
+    if (!context) return false;
+
+    const rect = rectFromSelectionBounds(bounds);
+    context.drawImage(
+      source.canvas,
+      rect.x,
+      rect.y,
+      rect.width,
+      rect.height,
+      rect.x,
+      rect.y,
+      rect.width,
+      rect.height,
+    );
+    context.globalCompositeOperation = "destination-in";
+    context.drawImage(
+      this.selection.mask,
+      rect.x,
+      rect.y,
+      rect.width,
+      rect.height,
+      rect.x,
+      rect.y,
+      rect.width,
+      rect.height,
+    );
+    context.globalCompositeOperation = "source-over";
+    markLayerDirty(layer);
+
+    const previousActiveId = this.activeLayerId;
+    const index = this.indexOf(source.id) + 1;
+    this.layers.splice(index, 0, layer);
+    this.activeLayerId = layer.id;
+
+    this.pushHistory(
+      new DocumentEditEntry(
+        "Duplicate Selection",
+        0,
+        () => {
+          this.removeLayerObject(layer.id);
+          this.activeLayerId = this.fallbackActiveId(previousActiveId);
+        },
+        () => {
+          this.layers.splice(Math.min(index, this.layers.length), 0, layer);
+          this.activeLayerId = layer.id;
+        },
+      ),
+    );
+
+    this.emitChange();
+    return true;
+  }
+
+  private cropMaskedPixels(
+    layer: Layer,
+    bounds: { x: number; y: number; w: number; h: number },
+  ): OffscreenCanvas | null {
+    const canvas = new OffscreenCanvas(bounds.w, bounds.h);
+    const context = canvas.getContext("2d");
+    if (!context) return null;
+
+    context.drawImage(
+      layer.canvas,
+      bounds.x,
+      bounds.y,
+      bounds.w,
+      bounds.h,
+      0,
+      0,
+      bounds.w,
+      bounds.h,
+    );
+    context.globalCompositeOperation = "destination-in";
+    context.drawImage(
+      this.selection.mask,
+      bounds.x,
+      bounds.y,
+      bounds.w,
+      bounds.h,
+      0,
+      0,
+      bounds.w,
+      bounds.h,
+    );
+    context.globalCompositeOperation = "source-over";
+    return canvas;
   }
 
   /**
@@ -1299,6 +1790,32 @@ function unionRects(a: TransformRect, b: TransformRect): TransformRect {
   const right = Math.max(a.x + a.w, b.x + b.w);
   const bottom = Math.max(a.y + a.h, b.y + b.h);
   return { x, y, w: right - x, h: bottom - y };
+}
+
+function rectFromSelectionBounds(bounds: {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}): Rect {
+  return {
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.w,
+    height: bounds.h,
+  };
+}
+
+function unionSelectionRects(
+  a: { x: number; y: number; w: number; h: number } | null,
+  b: { x: number; y: number; w: number; h: number } | null,
+  width: number,
+  height: number,
+): Rect | null {
+  if (!a && !b) return null;
+  const rect = a && b ? unionRects(a, b) : (a ?? b);
+  if (!rect) return null;
+  return clampRect(rect, width, height);
 }
 
 function clampRect(

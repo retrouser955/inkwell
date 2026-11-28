@@ -21,6 +21,7 @@
   import type { ProjectMeta } from "$lib/storage/projects";
   import BrushCursor from "$lib/ui/BrushCursor.svelte";
   import Gallery from "$lib/ui/Gallery.svelte";
+  import SelectionBar from "$lib/ui/SelectionBar.svelte";
   import Toast from "$lib/ui/Toast.svelte";
   import ToolSliders from "$lib/ui/ToolSliders.svelte";
   import TopBar from "$lib/ui/TopBar.svelte";
@@ -45,6 +46,7 @@
 
   interface Workspace {
     document: Document;
+    viewport: Viewport;
     resizeObserver: ResizeObserver;
     applySize: () => void;
     unsubscribeChange: () => void;
@@ -277,6 +279,7 @@
 
     workspace = {
       document: inkDocument,
+      viewport,
       resizeObserver,
       applySize,
       unsubscribeChange,
@@ -410,30 +413,79 @@
   };
 
   const selectAll = () => {
-    workspace?.document.selectAll();
+    if (workspace?.document.selectAll()) showToast("Selected all");
   };
 
   const deselectSelection = () => {
-    workspace?.document.deselect();
+    if (workspace?.document.deselect()) showToast("Deselected");
   };
 
   const invertSelection = () => {
-    workspace?.document.invertSelection();
+    if (workspace?.document.invertSelection()) {
+      showToast("Selection inverted");
+    }
+  };
+
+  const clearSelectionPixels = () => {
+    if (workspace?.document.clearSelection()) showToast("Selection cleared");
+  };
+
+  const fillSelectionPixels = () => {
+    if (workspace?.document.fillSelection(tools.color)) {
+      showToast("Filled selection");
+    }
+  };
+
+  const copySelectionPixels = () => {
+    if (workspace?.document.copySelection()) showToast("Copied");
+  };
+
+  const cutSelectionPixels = () => {
+    if (workspace?.document.cutSelection()) showToast("Cut");
+  };
+
+  const duplicateSelectionPixels = () => {
+    if (workspace?.document.duplicateToNewLayer()) {
+      showToast("Duplicated to new layer");
+    }
+  };
+
+  const pasteClipboard = () => {
+    const current = workspace;
+    if (!current) return;
+    if (current.document.floatingSelection) current.document.commitTransform();
+
+    const previous = currentPaintTool();
+    const rect = canvasElement?.getBoundingClientRect();
+    const screenX = rect ? rect.width * 0.5 : window.innerWidth * 0.5;
+    const screenY = rect ? rect.height * 0.5 : window.innerHeight * 0.5;
+    const point = current.viewport.screenToDoc(screenX, screenY);
+    const pasted = current.document.pasteClipboard(point.docX, point.docY);
+    if (!pasted) return;
+
+    if (current.document.floatingSelection) {
+      toolBeforeTransform = previous;
+      tools.setTool("transform");
+    }
+    showToast("Pasted as new layer");
+  };
+
+  const featherSelection = (radiusPx: number) => {
+    if (workspace?.document.featherSelection(radiusPx)) {
+      showToast("Selection feathered");
+    }
+  };
+
+  const currentPaintTool = (): "brush" | "eraser" | "select" => {
+    if (tools.tool === "brush" || tools.tool === "eraser") return tools.tool;
+    return "select";
   };
 
   const startTransform = () => {
     const doc = workspace?.document;
     if (!doc || doc.floatingSelection) return;
 
-    let previous: "brush" | "eraser" | "select" = "select";
-    if (
-      tools.tool === "brush" ||
-      tools.tool === "eraser" ||
-      tools.tool === "select"
-    ) {
-      previous = tools.tool;
-    }
-
+    const previous = currentPaintTool();
     if (!doc.beginTransform()) return;
     toolBeforeTransform = previous;
     tools.setTool("transform");
@@ -503,6 +555,37 @@
       if (galleryOpen) return;
 
       if (
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        !isEditable(target)
+      ) {
+        const plainKey = event.key.toLowerCase();
+        if (plainKey === "b") {
+          event.preventDefault();
+          tools.selectTool("brush");
+          return;
+        }
+        if (plainKey === "e") {
+          event.preventDefault();
+          tools.selectTool("eraser");
+          return;
+        }
+        if (plainKey === "w") {
+          event.preventDefault();
+          tools.selectShape = "wand";
+          tools.setTool("select");
+          return;
+        }
+        if (plainKey === "m") {
+          event.preventDefault();
+          tools.selectShape = "rect";
+          tools.setTool("select");
+          return;
+        }
+      }
+
+      if (
         event.altKey &&
         !event.ctrlKey &&
         !event.metaKey &&
@@ -522,7 +605,11 @@
           return;
         }
         event.preventDefault();
-        clearLayerShortcut();
+        if (workspace?.document.selection.isEmpty()) {
+          clearLayerShortcut();
+        } else {
+          clearSelectionPixels();
+        }
         return;
       }
 
@@ -530,6 +617,41 @@
       if (isEditable(target)) return;
 
       const key = event.key.toLowerCase();
+      if (key === "a" && !event.shiftKey) {
+        event.preventDefault();
+        selectAll();
+        return;
+      }
+      if (key === "d" && !event.shiftKey) {
+        event.preventDefault();
+        deselectSelection();
+        return;
+      }
+      if (key === "i" && event.shiftKey) {
+        event.preventDefault();
+        invertSelection();
+        return;
+      }
+      if (key === "c" && !event.shiftKey) {
+        event.preventDefault();
+        copySelectionPixels();
+        return;
+      }
+      if (key === "x" && !event.shiftKey) {
+        event.preventDefault();
+        cutSelectionPixels();
+        return;
+      }
+      if (key === "v" && !event.shiftKey) {
+        event.preventDefault();
+        pasteClipboard();
+        return;
+      }
+      if (key === "t" && !event.shiftKey) {
+        event.preventDefault();
+        startTransform();
+        return;
+      }
       if (key === "n" && event.shiftKey) {
         event.preventDefault();
         addLayerShortcut();
@@ -699,17 +821,9 @@
     <TopBar
       {canUndo}
       {canRedo}
-      {hasSelection}
       onUndo={undo}
       onRedo={redo}
       onNotice={showToast}
-      onSelectAll={selectAll}
-      onDeselect={deselectSelection}
-      onInvertSelection={invertSelection}
-      onBeginTransform={startTransform}
-      onTransformDone={commitTransform}
-      onTransformCancel={cancelTransform}
-      onTransformFlip={flipTransform}
       onOpenGallery={() => {
         galleryOpen = true;
       }}
@@ -717,6 +831,26 @@
       onExportJpg={exportJpgProject}
       onExportProject={exportProjectFile}
     />
+    {#if !galleryOpen && (tools.tool === "select" || hasSelection || tools.tool === "transform")}
+      <SelectionBar
+        {hasSelection}
+        transformActive={tools.tool === "transform"}
+        onSelectAll={selectAll}
+        onDeselect={deselectSelection}
+        onInvert={invertSelection}
+        onFeather={featherSelection}
+        onTransform={startTransform}
+        onClear={clearSelectionPixels}
+        onFill={fillSelectionPixels}
+        onCut={cutSelectionPixels}
+        onCopy={copySelectionPixels}
+        onPaste={pasteClipboard}
+        onDuplicateToLayer={duplicateSelectionPixels}
+        onTransformDone={commitTransform}
+        onTransformCancel={cancelTransform}
+        onTransformFlip={flipTransform}
+      />
+    {/if}
     <ToolSliders />
     <BrushCursor
       screenX={cursor.screenX}
