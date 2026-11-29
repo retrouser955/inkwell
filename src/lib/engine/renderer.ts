@@ -9,6 +9,8 @@ export interface Renderer {
     devicePixelRatio: number,
   ): void;
   markDirty(): void;
+  /** Flattened document composite, recomposited if it is stale. */
+  getCompositeCanvas(): OffscreenCanvas | null;
   destroy(): void;
 }
 
@@ -309,6 +311,12 @@ export class Canvas2DRenderer implements Renderer {
     if (this.frameId === null) {
       this.frameId = requestAnimationFrame(this.frame);
     }
+  }
+
+  getCompositeCanvas(): OffscreenCanvas | null {
+    if (!this.ensureBuffers()) return null;
+    this.compositeIfNeeded();
+    return this.documentCanvas;
   }
 
   destroy(): void {

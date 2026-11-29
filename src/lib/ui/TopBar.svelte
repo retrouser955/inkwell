@@ -19,6 +19,7 @@
     onNotice: (message: string) => void;
     onImportImages: (files: File[]) => void;
     onOpenGallery?: () => void;
+    onSelectEyedropper: () => void;
     onExportPng: (background: ImageBackground) => Promise<string | null>;
     onExportJpg: (quality: number) => Promise<string | null>;
     onExportProject: () => Promise<string | null>;
@@ -32,6 +33,7 @@
     onNotice,
     onImportImages,
     onOpenGallery = () => {},
+    onSelectEyedropper,
     onExportPng,
     onExportJpg,
     onExportProject,
@@ -60,8 +62,51 @@
   let brushOpen = $state(false);
   let layersOpen = $state(false);
   let stabilizationOpen = $state(false);
+  let eyedropperOpen = $state(false);
   let barElement = $state<HTMLElement | null>(null);
   let stabAnchorElement = $state<HTMLDivElement | null>(null);
+  let eyedropperAnchorElement = $state<HTMLDivElement | null>(null);
+
+  const EYEDROPPER_SIZES = [1, 3, 5, 9] as const;
+
+  let eyedropperPressTimer: ReturnType<typeof setTimeout> | null = null;
+  let suppressEyedropperClick = false;
+
+  function cancelEyedropperPress(): void {
+    if (eyedropperPressTimer !== null) {
+      clearTimeout(eyedropperPressTimer);
+      eyedropperPressTimer = null;
+    }
+  }
+
+  function openEyedropperOptions(): void {
+    brushOpen = false;
+    colorOpen = false;
+    layersOpen = false;
+    stabilizationOpen = false;
+    eyedropperOpen = true;
+  }
+
+  function beginEyedropperPress(): void {
+    cancelEyedropperPress();
+    suppressEyedropperClick = false;
+    eyedropperPressTimer = setTimeout(() => {
+      eyedropperPressTimer = null;
+      suppressEyedropperClick = true;
+      openEyedropperOptions();
+    }, 500);
+  }
+
+  function onEyedropperClick(): void {
+    cancelEyedropperPress();
+    if (suppressEyedropperClick) {
+      suppressEyedropperClick = false;
+      return;
+    }
+
+    eyedropperOpen = false;
+    onSelectEyedropper();
+  }
 
   function flipCanvas(axis: "h" | "v"): void {
     if (layers.flipDocument(axis)) onNotice("Canvas flipped");
@@ -73,6 +118,7 @@
     brushOpen = false;
     layersOpen = false;
     stabilizationOpen = false;
+    eyedropperOpen = false;
   }
 
   $effect(() => {
@@ -80,7 +126,8 @@
       !colorOpen &&
       !brushOpen &&
       !layersOpen &&
-      !stabilizationOpen
+      !stabilizationOpen &&
+      !eyedropperOpen
     ) {
       return;
     }
@@ -98,6 +145,7 @@
       brushOpen = false;
       layersOpen = false;
       stabilizationOpen = false;
+      eyedropperOpen = false;
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
@@ -106,6 +154,7 @@
       brushOpen = false;
       layersOpen = false;
       stabilizationOpen = false;
+      eyedropperOpen = false;
     };
 
     window.addEventListener("pointerdown", onPointerDown, true);
@@ -113,6 +162,27 @@
     return () => {
       window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown);
+    };
+  });
+
+  $effect(() => {
+    if (!eyedropperOpen) return;
+
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (
+        eyedropperAnchorElement &&
+        target instanceof Node &&
+        eyedropperAnchorElement.contains(target)
+      ) {
+        return;
+      }
+      eyedropperOpen = false;
+    };
+
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
     };
   });
 
@@ -155,6 +225,7 @@
           colorOpen = false;
           layersOpen = false;
           stabilizationOpen = false;
+          eyedropperOpen = false;
           brushOpen = !brushOpen;
         }}
       >
@@ -188,6 +259,7 @@
         colorOpen = false;
         layersOpen = false;
         stabilizationOpen = false;
+        eyedropperOpen = false;
       }}
     >
       <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -207,6 +279,94 @@
       Select
     </button>
 
+    <div class="eyedropper-anchor" bind:this={eyedropperAnchorElement}>
+      <button
+        type="button"
+        class="icon-button"
+        class:active={tools.tool === "eyedropper"}
+        aria-label="Eyedropper"
+        aria-pressed={tools.tool === "eyedropper"}
+        aria-expanded={eyedropperOpen}
+        title="Eyedropper (I, hold Alt)"
+        onpointerdown={beginEyedropperPress}
+        onpointerup={cancelEyedropperPress}
+        onpointerleave={cancelEyedropperPress}
+        onpointercancel={cancelEyedropperPress}
+        onclick={onEyedropperClick}
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M14 4l6 6"></path>
+          <path d="M15.5 3.5a2.1 2.1 0 0 1 3 0l2 2a2.1 2.1 0 0 1 0 3L18 11"></path>
+          <path d="M17 8L7.5 17.5 5 21l1-4.5L15 7"></path>
+        </svg>
+      </button>
+
+      <button
+        type="button"
+        class="eyedropper-menu-button"
+        aria-label="Eyedropper options"
+        aria-expanded={eyedropperOpen}
+        title="Eyedropper options"
+        onclick={() => {
+          cancelEyedropperPress();
+          if (eyedropperOpen) {
+            eyedropperOpen = false;
+          } else {
+            openEyedropperOptions();
+          }
+        }}
+      >
+        <span aria-hidden="true">⋯</span>
+      </button>
+
+      {#if eyedropperOpen}
+        <div class="eyedropper-popover">
+          <span class="option-title">Sample size</span>
+          <div class="option-row">
+            {#each EYEDROPPER_SIZES as size (size)}
+              <button
+                type="button"
+                class="option-button size"
+                class:active={tools.eyedropperSize === size}
+                aria-pressed={tools.eyedropperSize === size}
+                onclick={() => {
+                  tools.eyedropperSize = size;
+                }}
+              >
+                {size}
+              </button>
+            {/each}
+          </div>
+
+          <span class="option-title">Sample from</span>
+          <div class="option-row">
+            <button
+              type="button"
+              class="option-button"
+              class:active={tools.eyedropperSource === "all"}
+              aria-pressed={tools.eyedropperSource === "all"}
+              onclick={() => {
+                tools.eyedropperSource = "all";
+              }}
+            >
+              All layers
+            </button>
+            <button
+              type="button"
+              class="option-button"
+              class:active={tools.eyedropperSource === "layer"}
+              aria-pressed={tools.eyedropperSource === "layer"}
+              onclick={() => {
+                tools.eyedropperSource = "layer";
+              }}
+            >
+              Current layer
+            </button>
+          </div>
+        </div>
+      {/if}
+    </div>
+
     <div class="stab-anchor" bind:this={stabAnchorElement}>
       <button
         type="button"
@@ -219,6 +379,7 @@
           colorOpen = false;
           layersOpen = false;
           stabilizationOpen = !stabilizationOpen;
+          eyedropperOpen = false;
         }}
       >
         <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -347,6 +508,7 @@
         brushOpen = false;
         layersOpen = false;
         stabilizationOpen = false;
+        eyedropperOpen = false;
         colorOpen = !colorOpen;
       }}
     >
@@ -373,6 +535,7 @@
       brushOpen = false;
       colorOpen = false;
       stabilizationOpen = false;
+      eyedropperOpen = false;
       layersOpen = !layersOpen;
     }}
   >
@@ -530,6 +693,93 @@
 
   .brush-anchor {
     position: relative;
+  }
+
+  .eyedropper-anchor {
+    position: relative;
+  }
+
+  .eyedropper-menu-button {
+    position: absolute;
+    right: -2px;
+    bottom: -2px;
+    display: grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 50%;
+    background-color: rgba(30, 30, 30, 0.95);
+    color: rgba(255, 255, 255, 0.7);
+    font-size: 11px;
+    line-height: 1;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .eyedropper-menu-button:hover {
+    background-color: rgba(60, 60, 60, 0.98);
+    color: #ffffff;
+  }
+
+  .eyedropper-popover {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 0;
+    z-index: 4;
+    display: grid;
+    gap: 8px;
+    width: 196px;
+    box-sizing: border-box;
+    padding: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 12px;
+    background-color: rgba(24, 24, 24, 0.97);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+    pointer-events: auto;
+  }
+
+  .option-title {
+    color: rgba(255, 255, 255, 0.5);
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+  }
+
+  .option-row {
+    display: flex;
+    gap: 4px;
+  }
+
+  .option-button {
+    flex: 1;
+    height: 32px;
+    padding: 0 8px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 7px;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.72);
+    font-size: 11px;
+    white-space: nowrap;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .option-button.size {
+    flex: 0 0 34px;
+    padding: 0;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .option-button:hover {
+    background-color: rgba(255, 255, 255, 0.08);
+  }
+
+  .option-button.active {
+    border-color: rgba(255, 255, 255, 0.34);
+    background-color: rgba(255, 255, 255, 0.2);
+    color: #ffffff;
   }
 
   .stab-anchor {

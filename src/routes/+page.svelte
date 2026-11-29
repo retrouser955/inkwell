@@ -3,6 +3,8 @@
   import { BrushEngine } from "$lib/engine/brush";
   import { getBrushPreset } from "$lib/engine/brushes/presets";
   import { Document, MAX_LAYERS } from "$lib/engine/document";
+  import { Eyedropper } from "$lib/engine/eyedropper";
+  import type { SampledColor } from "$lib/engine/eyedropper";
   import { exportJpg, exportPng } from "$lib/engine/export";
   import { decodeImageFile } from "$lib/engine/importImage";
   import type { ImageBackground } from "$lib/engine/export";
@@ -41,6 +43,18 @@
   let toastMessage = $state("");
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let galleryOpen = $state(true);
+  let altEyedropperActive = false;
+
+  /** Reused loupe state for the overlay; never allocated per pointer move. */
+  const loupeState = {
+    screenX: 0,
+    screenY: 0,
+    docX: 0,
+    docY: 0,
+    color: null as SampledColor | null,
+  };
+  let loupeActive = false;
+
   let cursor = $state({
     screenX: 0,
     screenY: 0,
@@ -57,13 +71,14 @@
     unsubscribeTransform: () => void;
     input: ViewportInput;
     renderer: Canvas2DRenderer;
+    eyedropper: Eyedropper;
     selectTool: SelectTool;
     transformTool: TransformTool;
   }
 
   let workspace: Workspace | null = null;
 
-  /** Sizes the rope overlay to the viewport in device pixels. */
+  /** Sizes the screen-space overlay to the viewport in device pixels. */
   const resizeRopeOverlay = () => {
     const overlay = ropeCanvas;
     if (!overlay) return;
@@ -75,11 +90,14 @@
 
     overlay.width = Math.max(1, Math.round(cssWidth * dpr));
     overlay.height = Math.max(1, Math.round(cssHeight * dpr));
-    drawRope();
+    drawOverlay();
   };
 
-  /** Rope guide while a rope stroke is active; never touches the document. */
-  const drawRope = () => {
+  /**
+   * Rope guide and eyedropper loupe. Both live on the overlay canvas and never
+   * touch the document or history.
+   */
+  const drawOverlay = () => {
     const overlay = ropeCanvas;
     if (!overlay) return;
 
@@ -89,29 +107,38 @@
     const dpr = window.devicePixelRatio || 1;
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.clearRect(0, 0, overlay.width, overlay.height);
+    context.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     const input = workspace?.input;
-    if (!tools.showRope || !input || !input.ropeActive) return;
+    if (tools.showRope && input?.ropeActive) {
+      context.strokeStyle = "rgba(120, 200, 255, 0.6)";
+      context.fillStyle = "rgba(120, 200, 255, 0.6)";
+      context.lineWidth = 1;
 
-    context.setTransform(dpr, 0, 0, dpr, 0, 0);
-    context.strokeStyle = "rgba(120, 200, 255, 0.6)";
-    context.fillStyle = "rgba(120, 200, 255, 0.6)";
-    context.lineWidth = 1;
+      context.beginPath();
+      context.moveTo(input.ropeBrushScreenX, input.ropeBrushScreenY);
+      context.lineTo(input.ropePenScreenX, input.ropePenScreenY);
+      context.stroke();
 
-    context.beginPath();
-    context.moveTo(input.ropeBrushScreenX, input.ropeBrushScreenY);
-    context.lineTo(input.ropePenScreenX, input.ropePenScreenY);
-    context.stroke();
+      context.beginPath();
+      context.arc(input.ropePenScreenX, input.ropePenScreenY, 3, 0, Math.PI * 2);
+      context.fill();
+    }
 
-    context.beginPath();
-    context.arc(
-      input.ropePenScreenX,
-      input.ropePenScreenY,
-      3,
-      0,
-      Math.PI * 2,
-    );
-    context.fill();
+    const current = workspace;
+    if (loupeActive && current) {
+      current.eyedropper.drawLoupe(
+        context,
+        loupeState.screenX,
+        loupeState.screenY,
+        loupeState.docX,
+        loupeState.docY,
+        loupeState.color,
+        color.hex,
+        window.innerWidth,
+        window.innerHeight,
+      );
+    }
   };
 
   const showToast = (message: string) => {
@@ -221,6 +248,8 @@
       () => recentColors.push(color.hex),
     );
 
+    const eyedropper = new Eyedropper();
+
     const input = new ViewportInput(
       canvas,
       viewport,
@@ -233,10 +262,46 @@
         renderer.markDirty();
         viewportZoom = viewport.zoom;
       },
-      drawRope,
+      drawOverlay,
     );
     input.enabled = !untrack(() => galleryOpen);
     input.selectActive = untrack(() => tools.tool === "select");
+    input.eyedropper = {
+      sample: (docX, docY) =>
+        eyedropper.sample(
+          inkDocument,
+          renderer,
+          docX,
+          docY,
+          tools.eyedropperSize,
+          tools.eyedropperSource,
+        ),
+      hover: (sample, screenX, screenY, docX, docY) => {
+        loupeState.screenX = screenX;
+        loupeState.screenY = screenY;
+        loupeState.docX = docX;
+        loupeState.docY = docY;
+        loupeState.color = sample;
+        loupeActive = true;
+        drawOverlay();
+      },
+      apply: (sample) => {
+        loupeActive = false;
+        drawOverlay();
+
+        if (!sample) {
+          showToast("Nothing to pick");
+        } else {
+          color.setRGB(sample.r, sample.g, sample.b);
+        }
+        tools.restorePreviousTool();
+      },
+      cancel: () => {
+        loupeActive = false;
+        drawOverlay();
+        tools.restorePreviousTool();
+      },
+    };
     hasSelection = !inkDocument.selection.isEmpty();
 
     untrack(() => {
@@ -291,6 +356,7 @@
       unsubscribeTransform,
       input,
       renderer,
+      eyedropper,
       selectTool,
       transformTool,
     };
@@ -482,7 +548,38 @@
 
   const currentPaintTool = (): "brush" | "eraser" | "select" => {
     if (tools.tool === "brush" || tools.tool === "eraser") return tools.tool;
+    if (tools.tool === "eyedropper") {
+      const previous = tools.previousTool;
+      if (
+        previous === "brush" ||
+        previous === "eraser" ||
+        previous === "select"
+      ) {
+        return previous;
+      }
+    }
     return "select";
+  };
+
+  /** Refuses to enter the eyedropper while a floating transform is active. */
+  const canStartEyedropper = (): boolean => {
+    if (tools.tool === "transform" || workspace?.document.floatingSelection) {
+      showToast("Finish the transform first");
+      return false;
+    }
+    return true;
+  };
+
+  const requestEyedropper = (): void => {
+    if (!canStartEyedropper()) return;
+    tools.selectEyedropper();
+  };
+
+  const beginAltEyedropper = (): void => {
+    if (tools.tool === "eyedropper") return;
+    if (!canStartEyedropper()) return;
+    altEyedropperActive = true;
+    tools.selectEyedropper();
   };
 
   const LARGE_IMPORT_BYTES = 10 * 1024 * 1024;
@@ -642,6 +739,15 @@
         return;
       }
 
+      if (event.key === "Alt") {
+        // Keep the browser menu from stealing focus, then switch temporarily.
+        event.preventDefault();
+        if (!event.repeat && !galleryOpen && !isEditable(target)) {
+          beginAltEyedropper();
+        }
+        return;
+      }
+
       if (galleryOpen) return;
 
       if (
@@ -659,6 +765,11 @@
         if (plainKey === "e") {
           event.preventDefault();
           tools.selectTool("eraser");
+          return;
+        }
+        if (plainKey === "i") {
+          event.preventDefault();
+          requestEyedropper();
           return;
         }
         if (plainKey === "w") {
@@ -760,8 +871,28 @@
       }
     };
 
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key !== "Alt") return;
+      event.preventDefault();
+      if (!altEyedropperActive) return;
+      altEyedropperActive = false;
+      tools.restorePreviousTool();
+    };
+
+    const onWindowBlur = () => {
+      if (!altEyedropperActive) return;
+      altEyedropperActive = false;
+      tools.restorePreviousTool();
+    };
+
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onWindowBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onWindowBlur);
+    };
   });
 
   $effect(() => {
@@ -773,6 +904,11 @@
           "$lib/dev/colorSelfTest"
         );
         runColorSelfTest();
+
+        const { runEyedropperSelfTest } = await import(
+          "$lib/dev/eyedropperSelfTest"
+        );
+        runEyedropperSelfTest();
 
         const { runLayerSelfTest } = await import(
           "$lib/dev/layerSelfTest"
@@ -877,6 +1013,8 @@
     if (!current) return;
 
     current.input.selectActive = tools.tool === "select";
+    current.input.setEyedropperActive(tools.tool === "eyedropper");
+    if (tools.tool === "eyedropper") cursor.visible = false;
     current.selectTool.shape = tools.selectShape;
     current.selectTool.mode = tools.selectMode;
     current.selectTool.tolerance = tools.wandTolerance;
@@ -897,7 +1035,7 @@
   $effect(() => {
     // Redraw (or clear) the rope guide when the toggle changes.
     tools.showRope;
-    drawRope();
+    drawOverlay();
   });
 
   function isEditable(target: EventTarget | null): boolean {
@@ -920,6 +1058,7 @@
     class="canvas"
     class:select-tool={tools.tool === "select"}
     class:transform-tool={tools.tool === "transform"}
+    class:eyedropper-tool={tools.tool === "eyedropper"}
     bind:this={canvasElement}
   ></canvas>
   <canvas
@@ -939,6 +1078,7 @@
       onOpenGallery={() => {
         galleryOpen = true;
       }}
+      onSelectEyedropper={requestEyedropper}
       onExportPng={exportPngProject}
       onExportJpg={exportJpgProject}
       onExportProject={exportProjectFile}
@@ -1013,6 +1153,10 @@
 
   .canvas.transform-tool {
     cursor: default;
+  }
+
+  .canvas.eyedropper-tool {
+    cursor: crosshair;
   }
 
   .rope-overlay {

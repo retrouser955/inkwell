@@ -1,4 +1,5 @@
 import type { BrushEngine } from "./brush";
+import type { SampledColor } from "./eyedropper";
 import type { History } from "./history";
 import type { SelectTool } from "./selection/selectTool";
 import type { TransformTool } from "./selection/transform";
@@ -11,6 +12,19 @@ interface PointerState {
   screenY: number;
   downScreenX: number;
   downScreenY: number;
+}
+
+export interface EyedropperInputHandler {
+  sample(docX: number, docY: number): SampledColor | null;
+  hover(
+    color: SampledColor | null,
+    screenX: number,
+    screenY: number,
+    docX: number,
+    docY: number,
+  ): void;
+  apply(color: SampledColor | null): void;
+  cancel(): void;
 }
 
 const WHEEL_ZOOM_SPEED = 0.0015;
@@ -55,6 +69,10 @@ export class ViewportInput {
   enabled = true;
   /** Set by the page while the select tool is active. */
   selectActive = false;
+  /** Set by the page while the eyedropper tool is active. */
+  eyedropperActive = false;
+  /** Page-owned sampler and overlay callbacks for the eyedropper. */
+  eyedropper: EyedropperInputHandler | null = null;
 
   /** Rope visual state, read by the UI overlay while a rope stroke is active. */
   ropeActive = false;
@@ -66,6 +84,10 @@ export class ViewportInput {
   private strokePointerId: number | null = null;
   private selectPointerId: number | null = null;
   private transformPointerId: number | null = null;
+  private eyedropperPointerId: number | null = null;
+  private eyedropperFrame = 0;
+  private pendingEyedropperScreenX = 0;
+  private pendingEyedropperScreenY = 0;
   private spaceDown = false;
   private panPointerId: number | null = null;
   private lastPanScreenX = 0;
@@ -126,6 +148,7 @@ export class ViewportInput {
     this.endStroke();
     this.cancelSelect();
     this.cancelTransformPointer();
+    this.cancelEyedropper();
     this.activePenPointers.clear();
     this.onCursor(0, 0, false);
 
@@ -207,6 +230,28 @@ export class ViewportInput {
       return;
     }
 
+    if (
+      this.eyedropperActive &&
+      (event.pointerType === "pen" || event.pointerType === "mouse")
+    ) {
+      if (event.pointerType === "pen") {
+        this.activePenPointers.add(event.pointerId);
+        this.cancelTouchPointers();
+      } else {
+        if (this.activePenPointers.size > 0) return;
+        if (event.button !== 0) return;
+      }
+
+      if (this.spaceDown) {
+        this.beginPan(event);
+        return;
+      }
+
+      if (this.eyedropperPointerId !== null) return;
+      this.beginEyedropper(event);
+      return;
+    }
+
     if (event.pointerType === "pen") {
       this.activePenPointers.add(event.pointerId);
       this.cancelTouchPointers();
@@ -237,6 +282,12 @@ export class ViewportInput {
 
   private readonly onPointerMove = (event: PointerEvent) => {
     this.updateCursor(event);
+
+    if (event.pointerId === this.eyedropperPointerId) {
+      this.scheduleEyedropperSample(event.offsetX, event.offsetY);
+      event.preventDefault();
+      return;
+    }
 
     if (event.pointerId === this.transformPointerId) {
       this.extendTransform(event);
@@ -304,6 +355,26 @@ export class ViewportInput {
   private readonly onPointerEnd = (event: PointerEvent) => {
     if (event.pointerType === "pen") {
       this.activePenPointers.delete(event.pointerId);
+    }
+
+    if (event.pointerId === this.eyedropperPointerId) {
+      const handler = this.eyedropper;
+      const pointerId = this.eyedropperPointerId;
+      this.eyedropperPointerId = null;
+      this.cancelEyedropperFrame();
+      this.releasePointerCapture(pointerId);
+
+      if (event.type === "pointerup" && handler) {
+        const point = this.viewport.screenToDoc(
+          event.offsetX,
+          event.offsetY,
+          this.scratchDocPoint,
+        );
+        handler.apply(handler.sample(point.docX, point.docY));
+      } else {
+        handler?.cancel();
+      }
+      return;
     }
 
     if (event.pointerId === this.transformPointerId) {
@@ -395,6 +466,12 @@ export class ViewportInput {
 
     const target = event.target;
 
+    if (event.key === "Escape" && this.eyedropperPointerId !== null) {
+      event.preventDefault();
+      this.cancelEyedropper();
+      return;
+    }
+
     if (this.transformTool.isActive && !isEditable(target)) {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -472,6 +549,7 @@ export class ViewportInput {
     }
     this.cancelSelect();
     this.cancelTransformPointer();
+    this.cancelEyedropper();
     this.activePenPointers.clear();
 
     if (this.panPointerId !== null) {
@@ -494,6 +572,7 @@ export class ViewportInput {
     if (
       this.selectActive ||
       this.transformTool.isActive ||
+      this.eyedropperActive ||
       event.pointerType === "touch"
     ) {
       this.onCursor(0, 0, false);
@@ -535,6 +614,69 @@ export class ViewportInput {
     this.selectPointerId = null;
     this.selectTool.cancel();
     this.releasePointerCapture(pointerId);
+  }
+
+  /** Turns the eyedropper mode on or off; leaving it cancels a live pick. */
+  setEyedropperActive(active: boolean): void {
+    if (this.eyedropperActive === active) return;
+    this.eyedropperActive = active;
+    if (!active) this.cancelEyedropper();
+  }
+
+  private beginEyedropper(event: PointerEvent): void {
+    if (!this.eyedropper) return;
+
+    this.eyedropperPointerId = event.pointerId;
+    this.setPointerCapture(event.pointerId);
+    this.emitEyedropperSample(event.offsetX, event.offsetY);
+    event.preventDefault();
+  }
+
+  private scheduleEyedropperSample(
+    screenX: number,
+    screenY: number,
+  ): void {
+    this.pendingEyedropperScreenX = screenX;
+    this.pendingEyedropperScreenY = screenY;
+    if (this.eyedropperFrame !== 0) return;
+
+    this.eyedropperFrame = requestAnimationFrame(() => {
+      this.eyedropperFrame = 0;
+      if (this.eyedropperPointerId === null) return;
+      this.emitEyedropperSample(
+        this.pendingEyedropperScreenX,
+        this.pendingEyedropperScreenY,
+      );
+    });
+  }
+
+  private emitEyedropperSample(screenX: number, screenY: number): void {
+    const handler = this.eyedropper;
+    if (!handler) return;
+
+    const point = this.viewport.screenToDoc(
+      screenX,
+      screenY,
+      this.scratchDocPoint,
+    );
+    const color = handler.sample(point.docX, point.docY);
+    handler.hover(color, screenX, screenY, point.docX, point.docY);
+  }
+
+  private cancelEyedropperFrame(): void {
+    if (this.eyedropperFrame === 0) return;
+    cancelAnimationFrame(this.eyedropperFrame);
+    this.eyedropperFrame = 0;
+  }
+
+  private cancelEyedropper(): void {
+    const pointerId = this.eyedropperPointerId;
+    if (pointerId === null) return;
+
+    this.eyedropperPointerId = null;
+    this.cancelEyedropperFrame();
+    this.releasePointerCapture(pointerId);
+    this.eyedropper?.cancel();
   }
 
   private beginStroke(event: PointerEvent): void {

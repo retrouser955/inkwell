@@ -11,9 +11,15 @@ import {
 } from "$lib/engine/brushes/presets";
 import type { BrushCategory } from "$lib/engine/brushes/types";
 import type {
+  EyedropperSize,
+  EyedropperSource,
+} from "$lib/engine/eyedropper";
+import type {
   StabilizerMode,
   StabilizerSettings,
 } from "$lib/engine/stabilizer";
+
+export type Tool = BrushMode | "select" | "transform" | "eyedropper";
 
 const STORAGE_KEY = "inkwell.stabilization";
 const SIZES_KEY = "inkwell.brushSizes";
@@ -75,7 +81,11 @@ function clampSize(value: number): number {
 const defaultBrush = getBrushPreset(DEFAULT_BRUSH_ID);
 
 export class ToolState {
-  tool = $state<BrushMode | "select" | "transform">("brush");
+  tool = $state<Tool>("brush");
+  /** Tool restored after an eyedropper pick, cancel, or Alt release. */
+  previousTool = $state<Tool>("brush");
+  eyedropperSize = $state<EyedropperSize>(1);
+  eyedropperSource = $state<EyedropperSource>("all");
   activeBrushId = $state(DEFAULT_BRUSH_ID);
   /** Brush size in document pixels, remembered per brush and persisted. */
   private sizeValue = $state(defaultBrush.size.default);
@@ -175,6 +185,24 @@ export class ToolState {
   /** Changes only the active tool, preserving brush size/opacity. */
   setTool(tool: BrushMode | "select" | "transform"): void {
     this.tool = tool;
+  }
+
+  /** Activates the eyedropper and remembers the tool to return to. */
+  selectEyedropper(): void {
+    if (this.tool === "eyedropper") return;
+    this.previousTool = this.tool;
+    this.tool = "eyedropper";
+  }
+
+  /** Leaves the eyedropper after a pick, cancel, or Alt release. */
+  restorePreviousTool(): void {
+    if (this.tool !== "eyedropper") return;
+
+    const previous = this.previousTool;
+    this.tool =
+      previous === "transform" || previous === "eyedropper"
+        ? "brush"
+        : previous;
   }
 
   setStabilization(patch: Partial<StabilizerSettings>): void {

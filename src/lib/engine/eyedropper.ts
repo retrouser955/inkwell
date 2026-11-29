@@ -1,0 +1,265 @@
+import type { Document } from "./document";
+import { toHex } from "./color";
+import type { Renderer } from "./renderer";
+
+export type EyedropperSize = 1 | 3 | 5 | 9;
+export type EyedropperSource = "all" | "layer";
+
+export interface SampledColor {
+  r: number;
+  g: number;
+  b: number;
+  a: number;
+}
+
+const SAMPLE_MAX = 9;
+const LOUPE_SIZE = 11;
+const LOUPE_HALF = (LOUPE_SIZE - 1) / 2;
+const LOUPE_RADIUS = 60;
+const LOUPE_RING = 7;
+const LOUPE_OFFSET = 90;
+const LOUPE_MARGIN = 8;
+
+function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  return value < min ? min : value > max ? max : value;
+}
+
+/**
+ * Reads tiny color samples and loupe pixels from the composited artwork. The
+ * scratch canvases are reused so picking never allocates document-sized data.
+ */
+export class Eyedropper {
+  private readonly sampleCanvas: OffscreenCanvas;
+  private readonly sampleContext: OffscreenCanvasRenderingContext2D;
+  private readonly loupeCanvas: OffscreenCanvas;
+  private readonly loupeContext: OffscreenCanvasRenderingContext2D;
+  private readonly loupeImage = new ImageData(LOUPE_SIZE, LOUPE_SIZE);
+  private sourceCanvas: OffscreenCanvas | null = null;
+
+  constructor() {
+    this.sampleCanvas = new OffscreenCanvas(SAMPLE_MAX, SAMPLE_MAX);
+    const sampleContext = this.sampleCanvas.getContext("2d", {
+      willReadFrequently: true,
+    });
+    this.loupeCanvas = new OffscreenCanvas(LOUPE_SIZE, LOUPE_SIZE);
+    const loupeContext = this.loupeCanvas.getContext("2d", {
+      willReadFrequently: true,
+    });
+
+    if (!sampleContext || !loupeContext) {
+      throw new Error("Eyedropper scratch canvas is not available.");
+    }
+
+    this.sampleContext = sampleContext;
+    this.loupeContext = loupeContext;
+  }
+
+  /**
+   * Averages a square region under the pointer. `all` uses the renderer's
+   * unfiltered document composite; `layer` reads the active layer only.
+   * RGB is unpremultiplied and weighted by alpha.
+   */
+  sample(
+    doc: Document,
+    renderer: Renderer,
+    docX: number,
+    docY: number,
+    size: EyedropperSize,
+    source: EyedropperSource,
+  ): SampledColor | null {
+    const canvas =
+      source === "all"
+        ? renderer.getCompositeCanvas()
+        : doc.activeLayer.canvas;
+    if (!canvas) return null;
+
+    this.sourceCanvas = canvas;
+
+    const regionSize = Math.min(size, doc.width, doc.height);
+    const centerX = clamp(Math.round(docX), 0, doc.width - 1);
+    const centerY = clamp(Math.round(docY), 0, doc.height - 1);
+    const half = Math.floor(regionSize / 2);
+    const regionX = clamp(centerX - half, 0, doc.width - regionSize);
+    const regionY = clamp(centerY - half, 0, doc.height - regionSize);
+
+    const context = this.sampleContext;
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.globalAlpha = 1;
+    context.globalCompositeOperation = "source-over";
+    context.clearRect(0, 0, SAMPLE_MAX, SAMPLE_MAX);
+    context.drawImage(
+      canvas,
+      regionX,
+      regionY,
+      regionSize,
+      regionSize,
+      0,
+      0,
+      regionSize,
+      regionSize,
+    );
+
+    const data = context.getImageData(
+      0,
+      0,
+      regionSize,
+      regionSize,
+    ).data;
+
+    let alphaSum = 0;
+    let redSum = 0;
+    let greenSum = 0;
+    let blueSum = 0;
+
+    for (let index = 0; index < data.length; index += 4) {
+      const alpha = data[index + 3];
+      alphaSum += alpha;
+      redSum += data[index] * alpha;
+      greenSum += data[index + 1] * alpha;
+      blueSum += data[index + 2] * alpha;
+    }
+
+    if (alphaSum === 0) return null;
+
+    const pixelCount = regionSize * regionSize;
+    return {
+      r: Math.round(redSum / alphaSum),
+      g: Math.round(greenSum / alphaSum),
+      b: Math.round(blueSum / alphaSum),
+      a: Math.round(alphaSum / pixelCount),
+    };
+  }
+
+  /**
+   * Fills the reusable 11x11 image with the pixels around the pointer. Near
+   * document edges the missing cells stay transparent so the sample stays
+   * centered instead of shifting.
+   */
+  getLoupePixels(docX: number, docY: number): ImageData {
+    const context = this.loupeContext;
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.globalAlpha = 1;
+    context.globalCompositeOperation = "source-over";
+    context.clearRect(0, 0, LOUPE_SIZE, LOUPE_SIZE);
+
+    const source = this.sourceCanvas;
+    if (source) {
+      const centerX = clamp(Math.round(docX), 0, source.width - 1);
+      const centerY = clamp(Math.round(docY), 0, source.height - 1);
+      const startX = centerX - LOUPE_HALF;
+      const startY = centerY - LOUPE_HALF;
+      const sourceX = Math.max(0, startX);
+      const sourceY = Math.max(0, startY);
+      const copyWidth =
+        Math.min(source.width, startX + LOUPE_SIZE) - sourceX;
+      const copyHeight =
+        Math.min(source.height, startY + LOUPE_SIZE) - sourceY;
+
+      if (copyWidth > 0 && copyHeight > 0) {
+        context.drawImage(
+          source,
+          sourceX,
+          sourceY,
+          copyWidth,
+          copyHeight,
+          sourceX - startX,
+          sourceY - startY,
+          copyWidth,
+          copyHeight,
+        );
+      }
+    }
+
+    const read = context.getImageData(0, 0, LOUPE_SIZE, LOUPE_SIZE);
+    this.loupeImage.data.set(read.data);
+    return this.loupeImage;
+  }
+
+  /**
+   * Draws the screen-space loupe onto the overlay canvas. The context must be
+   * in CSS-pixel space.
+   */
+  drawLoupe(
+    context: CanvasRenderingContext2D,
+    screenX: number,
+    screenY: number,
+    docX: number,
+    docY: number,
+    sampled: SampledColor | null,
+    currentHex: string,
+    viewWidth: number,
+    viewHeight: number,
+  ): void {
+    const radius = LOUPE_RADIUS;
+    const minX = radius + LOUPE_MARGIN;
+    const maxX = Math.max(minX, viewWidth - radius - LOUPE_MARGIN);
+    const x = clamp(screenX, minX, maxX);
+
+    let y = screenY - LOUPE_OFFSET;
+    if (y - radius < LOUPE_MARGIN) y = screenY + LOUPE_OFFSET;
+    y = clamp(y, minX, Math.max(minX, viewHeight - radius - LOUPE_MARGIN));
+
+    const inner = radius - LOUPE_RING;
+    this.getLoupePixels(docX, docY);
+
+    context.save();
+
+    context.beginPath();
+    context.arc(x, y, radius, 0, Math.PI * 2);
+    context.fillStyle = "rgba(18, 18, 18, 0.92)";
+    context.fill();
+
+    context.save();
+    context.beginPath();
+    context.arc(x, y, inner, 0, Math.PI * 2);
+    context.clip();
+    context.imageSmoothingEnabled = false;
+    context.drawImage(this.loupeCanvas, x - inner, y - inner, inner * 2, inner * 2);
+    context.restore();
+
+    // 1px box on the center pixel of the 11x11 view.
+    const cell = (inner * 2) / LOUPE_SIZE;
+    const pixelX = x - inner + LOUPE_HALF * cell;
+    const pixelY = y - inner + LOUPE_HALF * cell;
+    context.lineWidth = 1;
+    context.strokeStyle = "rgba(0, 0, 0, 0.75)";
+    context.strokeRect(pixelX - 0.5, pixelY - 0.5, cell + 1, cell + 1);
+    context.strokeStyle = "rgba(255, 255, 255, 0.95)";
+    context.strokeRect(pixelX + 0.5, pixelY + 0.5, cell - 1, cell - 1);
+
+    // Top half: sampled color. Bottom half: current brush color.
+    const ringRadius = radius - LOUPE_RING / 2;
+    context.lineWidth = LOUPE_RING;
+    context.beginPath();
+    context.arc(x, y, ringRadius, Math.PI, Math.PI * 2);
+    context.strokeStyle = sampled
+      ? `rgba(${sampled.r}, ${sampled.g}, ${sampled.b}, ${sampled.a / 255})`
+      : "rgba(80, 80, 80, 0.9)";
+    context.stroke();
+
+    context.beginPath();
+    context.arc(x, y, ringRadius, 0, Math.PI);
+    context.strokeStyle = currentHex;
+    context.stroke();
+
+    context.lineWidth = 1;
+    context.beginPath();
+    context.arc(x, y, radius - 0.5, 0, Math.PI * 2);
+    context.strokeStyle = "rgba(0, 0, 0, 0.75)";
+    context.stroke();
+
+    const label = sampled ? toHex(sampled.r, sampled.g, sampled.b) : "--";
+    context.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    const textWidth = context.measureText(label).width;
+    const labelY = Math.min(y + radius + 15, viewHeight - 10);
+    context.fillStyle = "rgba(10, 10, 10, 0.8)";
+    context.fillRect(x - textWidth / 2 - 7, labelY - 9, textWidth + 14, 18);
+    context.fillStyle = "#f2f2f2";
+    context.fillText(label, x, labelY);
+
+    context.restore();
+  }
+}

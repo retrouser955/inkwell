@@ -90,6 +90,12 @@ Android tablets.
 - A dev-only color self-test that round-trips 1000 random RGB colors through
   HSV, checks hue retention across black and white, and covers hex parsing edge
   cases.
+- An eyedropper tool with 1, 3, 5, and 9 px sampling, all-layers or
+  current-layer sources, a live magnifier loupe, keyboard `I` and hold-`Alt`
+  activation, and an options popover on the top-bar button.
+- A dev-only eyedropper self-test that checks blended/opacity compositing,
+  active-layer sampling, 50% alpha unpremultiplied RGB, clamped corners, and
+  composite refresh after a document change.
 - Pen and mouse drawing; touch gestures for pan, pinch zoom, rotate,
   two-finger tap undo, and three-finger tap redo.
 - Pen and mouse input routed through a screen-space stroke stabilizer with off,
@@ -970,3 +976,49 @@ I had leftover opencode go credits so this was a project I created as an experim
   Hex still applies on Enter or blur and reverts invalid text to the current
   color. H/S/B sliders are 44 px tall; the S and B tracks use the current hue as
   their full-color end.
+- `src/lib/engine/eyedropper.ts` owns a reusable 9x9 sample canvas and an 11x11
+  loupe canvas, both created with `willReadFrequently: true`. Sampling copies a
+  clamped `size x size` document region with `drawImage` (no scaling), reads it
+  back, and averages RGB weighted by alpha. The returned RGB is unpremultiplied
+  because `getImageData` already unpremultiplies; a fully transparent region
+  returns `null`.
+- The `all` source asks `Canvas2DRenderer.getCompositeCanvas()`, which is the
+  same `compositeDocument` pass the exporter uses: full document size, no
+  viewport transform, and no drop shadow. The accessor ensures buffers exist and
+  calls `compositeIfNeeded`, so a dirty layer signature recomposites before the
+  tiny region is copied.
+- The eyedropper is a transient tool. `ToolState.selectEyedropper()` records
+  `previousTool` and `restorePreviousTool()` returns to it after a pick, Escape,
+  pointer cancel, or Alt release. `transform` and `eyedropper` fall back to
+  `brush`. Entering the tool is refused with "Finish the transform first" while
+  the transform tool or a floating selection is active, so the existing
+  tool-change auto-commit cannot fire.
+- Eyedropper pointer handling lives in `ViewportInput` and bypasses the
+  stabilizer. Pen and mouse only (touch stays navigation), with the same
+  space-pan and capture rules as the other tools. Pointer moves are coalesced
+  into one `requestAnimationFrame` sample using the latest position; pointerdown
+  and pointerup sample immediately. Escape, `pointercancel`, lost capture, and
+  window blur cancel without changing the color. Null samples toast
+  "Nothing to pick" and also return to the previous tool.
+- `I` selects the eyedropper and holding `Alt` selects it temporarily. Both
+  keydown and keyup prevent the browser menu; keyup and window blur restore the
+  previous tool if the temporary Alt mode is still active. The Alt+[ / Alt+]
+  stabilization shortcuts still run because their handler is independent of the
+  active tool.
+- The loupe is drawn in screen space on the existing overlay canvas, 120 px
+  wide with a 7 px ring. It sits 90 px above the pointer and flips below when
+  the top would leave the screen. The 11x11 view is drawn with nearest-neighbor
+  scaling, the center pixel gets a 1 px box, the ring's top half shows the
+  sampled color (with alpha) and the bottom half the current brush color, and a
+  hex label sits under the circle. The overlay is cleared on apply/cancel, so
+  panning afterward has no leftover pixels.
+- The top-bar eyedropper button is a 44 px icon with a small corner `...`
+  button; a 500 ms long-press opens the same options popover. The popover holds
+  four sample-size buttons and an All layers / Current layer segmented control.
+  It opens below the button, closes on outside taps or Escape, and only its own
+  box receives pointer events.
+- The eyedropper self-test builds a 64x64 document with a hidden background, an
+  opaque base layer, and a top layer set to multiply at 50% opacity. It compares
+  expected color values within +-1, the 50% alpha patch within +-2, clamps both
+  size-9 corners, and repaints the base to prove the cached composite
+  recomposites after `dirtyVersion` changes.
