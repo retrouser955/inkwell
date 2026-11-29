@@ -5,7 +5,7 @@
   import { layers } from "$lib/state/layers.svelte";
   import type { ImageBackground } from "$lib/engine/export";
   import BrushPicker from "./BrushPicker.svelte";
-  import ColorPicker from "./ColorPicker.svelte";
+  import ColorPanel from "./ColorPanel.svelte";
   import ExportMenu from "./ExportMenu.svelte";
   import LayersPanel from "./LayersPanel.svelte";
   import StabilizationPopover from "./StabilizationPopover.svelte";
@@ -358,7 +358,7 @@
 
     {#if colorOpen}
       <div class="popover">
-        <ColorPicker />
+        <ColorPanel />
       </div>
     {/if}
   </div>
@@ -576,8 +576,12 @@
     position: absolute;
     top: calc(100% + 8px);
     right: 0;
-    width: 220px;
+    width: 300px;
+    max-height: calc(100vh - 72px);
+    box-sizing: border-box;
     padding: 12px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
     border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 14px;
     background-color: rgba(24, 24, 24, 0.96);

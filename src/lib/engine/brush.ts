@@ -40,6 +40,7 @@ export class BrushEngine {
   private readonly history: History;
   private readonly onChange: () => void;
   private readonly onNotice: (message: string) => void;
+  private readonly onStrokeCommit: () => void;
   private readonly strokeContext: OffscreenCanvasRenderingContext2D;
   private readonly grainedContext: OffscreenCanvasRenderingContext2D;
   private readonly clippedContext: OffscreenCanvasRenderingContext2D;
@@ -113,6 +114,7 @@ export class BrushEngine {
     history: History,
     onChange: () => void,
     onNotice: (message: string) => void,
+    onStrokeCommit: () => void = () => {},
   ) {
     const strokeContext = document.strokeCanvas.getContext("2d");
     const grainedContext = document.grainedStrokeCanvas.getContext("2d");
@@ -133,6 +135,7 @@ export class BrushEngine {
     this.history = history;
     this.onChange = onChange;
     this.onNotice = onNotice;
+    this.onStrokeCommit = onStrokeCommit;
     this.strokeContext = strokeContext;
     this.grainedContext = grainedContext;
     this.clippedContext = clippedContext;
@@ -263,19 +266,25 @@ export class BrushEngine {
   end(): void {
     if (!this.active) return;
 
-    if (this.directTool) {
+    const erases = this.strokeWillErase();
+    const directTool = this.directTool !== null;
+    let committed = false;
+
+    if (directTool) {
       this.finishDirectStroke();
     } else {
       const rect = this.applyGrain();
       this.updateClippedStroke(rect);
-      this.composite();
+      committed = this.composite();
     }
 
     this.active = false;
+    // Recents track ink only: erasers and smudge/blur do not deposit color.
+    if (committed && !erases && !directTool) this.onStrokeCommit();
     this.onChange();
   }
 
-  private composite(): void {
+  private composite(): boolean {
     const layer = this.document.activeLayer;
     const layerContext = layer.canvas.getContext("2d");
     const rawRect = this.strokeRect();
@@ -287,6 +296,8 @@ export class BrushEngine {
       : this.document.strokeGrained
         ? this.document.grainedStrokeCanvas
         : this.document.strokeCanvas;
+
+    let committed = false;
 
     if (layerContext && rect) {
       const before = layerContext.getImageData(
@@ -346,6 +357,7 @@ export class BrushEngine {
         this.history.push(
           new StrokeEntry(this.document, layer.id, rect, before, after),
         );
+        committed = true;
       }
     }
 
@@ -356,6 +368,8 @@ export class BrushEngine {
     this.document.strokeErases = false;
     this.grainActive = false;
     this.batchDirtyValid = false;
+
+    return committed;
   }
 
   /**

@@ -15,7 +15,7 @@
   import { TransformTool } from "$lib/engine/selection/transform";
   import { Viewport } from "$lib/engine/viewport";
   import { tools } from "$lib/state/tools.svelte";
-  import { color } from "$lib/state/color.svelte";
+  import { color, recentColors } from "$lib/state/color.svelte";
   import { layers } from "$lib/state/layers.svelte";
   import { project } from "$lib/state/project.svelte";
   import { pickProjectFile, saveExportFile } from "$lib/storage/exports";
@@ -218,6 +218,7 @@
       historyManager,
       () => inkDocument.emitChange(),
       showToast,
+      () => recentColors.push(color.hex),
     );
 
     const input = new ViewportInput(

@@ -78,10 +78,14 @@ Android tablets.
 - A dev-only flip self-test that checks exact mirrored pixel positions, double
   flips, undo/redo, and stroke/flip ordering.
 - Minimal UI: translucent top bar (brush/eraser, undo, redo, canvas flips,
-  color), vertical size and opacity sliders, HSV color picker, and a brush-size
-  cursor.
+  color), vertical size and opacity sliders, a hue-ring color panel, and a
+  brush-size cursor.
+- A hue-ring color panel with an inner saturation/brightness square, H/S/B
+  sliders, a hex field, current/previous swatches, 20 recent colors, and 30
+  saved swatches. Recent colors are recorded on stroke commit and persisted with
+  the saved swatches in localStorage.
 - A single HSV color state (`src/lib/state/color.svelte.ts`) with derived RGB and
-  hex, used by the brush engine, selection fill, and the color picker. Pure
+  hex, used by the brush engine, selection fill, and the color panel. Pure
   conversion and hex-parsing helpers live in `src/lib/engine/color.ts`.
 - A dev-only color self-test that round-trips 1000 random RGB colors through
   HSV, checks hue retention across black and white, and covers hex parsing edge
@@ -928,3 +932,41 @@ I had leftover opencode go credits so this was a project I created as an experim
   round-trip is deterministic. It requires a maximum channel error of 1 after
   `rgbToHsv` -> `hsvToRgb` and runs from `?selftest` or F3 before the other dev
   self-tests.
+- `ColorWheel.svelte` is a 260x260 CSS-pixel canvas scaled by
+  `devicePixelRatio`. The hue ring has an outer radius of 130 and a thickness of
+  28, and the inner square is `floor(102 * sqrt(2)) = 144` px so its corners
+  touch the ring's inner circle. Hue 0 sits at the top and increases clockwise.
+- The ring is cached in an OffscreenCanvas per device-pixel ratio. It uses
+  `createConicGradient(-PI/2, ...)` with six equal hue stops (which are exact
+  under RGB interpolation) and falls back to 360 one-degree wedges on engines
+  without conic gradients. The square layer is rebuilt only when the hue changes;
+  markers are redrawn on every color change through one requestAnimationFrame
+  callback.
+- Pointer presses pick exactly one mode: a press whose distance from the center
+  is within the ring starts hue mode, a press inside the square starts SV mode,
+  and anything else is ignored. Both modes capture the pointer; hue mode keeps
+  using `atan2` after the pointer leaves the ring, and SV mode relies on
+  `setSV`'s 0..1 clamp, so the marker never leaves the square.
+- The color panel captures the current color as "previous" when it mounts, i.e.
+  when the popover opens. Tapping the previous swatch restores it and leaves the
+  pair unchanged, so it always means "the color before this panel opened".
+- Recents and saved swatches share the localStorage key
+  `inkwell.colorSwatches` as `{ recents, saved }`. Loads validate every entry
+  with `parseHex`, drop duplicates, and cap the lists at 20 and 30. Recent colors
+  are pushed only when a stroke commits visible ink: erasers, smudge, blur, and
+  strokes that produce no history entry are skipped. Writing a recents list
+  fails silently when storage is blocked.
+- Saved swatches can be removed with a 500 ms long-press or by toggling the
+  small Edit button into remove mode. Long-press handles pointer presses;
+  keyboard activation is handled by the click event and uses the same remove
+  mode, so mouse, pen, touch, and keyboard all have a path. "+" saves the current
+  color once and is disabled at 30 swatches.
+- The color popover is 300 px wide and scrolls inside
+  `calc(100vh - 72px)`. Only the popover box opts into pointer events; the
+  top-bar outside-tap handler already treats the popover as inside the bar
+  because it is a DOM child, so taps on the canvas close it while taps inside it
+  do not.
+- `ColorPanel.svelte` replaces the old `ColorPicker.svelte`, which was removed.
+  Hex still applies on Enter or blur and reverts invalid text to the current
+  color. H/S/B sliders are 44 px tall; the S and B tracks use the current hue as
+  their full-color end.

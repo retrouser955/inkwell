@@ -7,6 +7,10 @@ import {
 import type { HSV, RGB } from "$lib/engine/color";
 
 const INITIAL_V = 26 / 255;
+const SWATCHES_KEY = "inkwell.colorSwatches";
+
+export const MAX_RECENT_COLORS = 20;
+export const MAX_SAVED_SWATCHES = 30;
 
 /** Shared scratch for RGB -> HSV conversions; setRGB copies the values out. */
 const hsvScratch: HSV = { h: 0, s: 0, v: 0 };
@@ -74,3 +78,103 @@ export class ColorState {
 }
 
 export const color = new ColorState();
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function normalizeHex(input: string): string | null {
+  const rgb = parseHex(input);
+  return rgb ? toHex(rgb.r, rgb.g, rgb.b) : null;
+}
+
+function sanitizeList(value: unknown, limit: number): string[] {
+  if (!Array.isArray(value)) return [];
+
+  const colors: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const hex = normalizeHex(item);
+    if (!hex || colors.includes(hex)) continue;
+    colors.push(hex);
+    if (colors.length >= limit) break;
+  }
+  return colors;
+}
+
+/**
+ * Recent colors (pushed on stroke commit) and user-saved swatches. Both lists
+ * are persisted together under one localStorage key and validated on load.
+ */
+export class ColorSwatchState {
+  recents = $state<string[]>([]);
+  saved = $state<string[]>([]);
+
+  constructor() {
+    this.restore();
+  }
+
+  /** Dedupes and moves the color to the front, capped at 20 entries. */
+  push(hex: string): void {
+    const normalized = normalizeHex(hex);
+    if (!normalized) return;
+    if (this.recents[0] === normalized) return;
+
+    this.recents = [
+      normalized,
+      ...this.recents.filter((current) => current !== normalized),
+    ].slice(0, MAX_RECENT_COLORS);
+    this.persist();
+  }
+
+  /** Adds the current color once; no reordering once saved. */
+  saveCurrent(hex: string): void {
+    const normalized = normalizeHex(hex);
+    if (!normalized) return;
+    if (this.saved.includes(normalized)) return;
+    if (this.saved.length >= MAX_SAVED_SWATCHES) return;
+
+    this.saved = [...this.saved, normalized];
+    this.persist();
+  }
+
+  removeSaved(hex: string): void {
+    const next = this.saved.filter((current) => current !== hex);
+    if (next.length === this.saved.length) return;
+
+    this.saved = next;
+    this.persist();
+  }
+
+  private restore(): void {
+    if (typeof localStorage === "undefined") return;
+
+    try {
+      const text = localStorage.getItem(SWATCHES_KEY);
+      if (!text) return;
+
+      const parsed: unknown = JSON.parse(text);
+      if (!isRecord(parsed)) return;
+
+      this.recents = sanitizeList(parsed.recents, MAX_RECENT_COLORS);
+      this.saved = sanitizeList(parsed.saved, MAX_SAVED_SWATCHES);
+    } catch {
+      // Ignore missing, blocked, or malformed storage.
+    }
+  }
+
+  private persist(): void {
+    if (typeof localStorage === "undefined") return;
+
+    try {
+      localStorage.setItem(
+        SWATCHES_KEY,
+        JSON.stringify({ recents: this.recents, saved: this.saved }),
+      );
+    } catch {
+      // Storage may be full or blocked; the session still works.
+    }
+  }
+}
+
+export const recentColors = new ColorSwatchState();
