@@ -16,6 +16,7 @@
     onUndo: () => void;
     onRedo: () => void;
     onNotice: (message: string) => void;
+    onImportImages: (files: File[]) => void;
     onOpenGallery?: () => void;
     onExportPng: (background: ImageBackground) => Promise<string | null>;
     onExportJpg: (quality: number) => Promise<string | null>;
@@ -28,6 +29,7 @@
     onUndo,
     onRedo,
     onNotice,
+    onImportImages,
     onOpenGallery = () => {},
     onExportPng,
     onExportJpg,
@@ -381,7 +383,7 @@
   </button>
 
   {#if layersOpen}
-    <LayersPanel {onNotice} />
+    <LayersPanel {onNotice} {onImportImages} />
   {/if}
 </header>
 

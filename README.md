@@ -39,6 +39,18 @@ Android tablets.
   alpha lock, clipping, opacity and blend controls, and drag-to-reorder.
 - Keyboard layer shortcuts (Ctrl/Cmd+Shift+N, Ctrl/Cmd+J, Ctrl/Cmd+E, Delete)
   and a layer-count guard in the panel header.
+- Image import from the layers panel (PNG, JPEG, WebP, multiple files) and
+  drag-and-drop onto the canvas on desktop and web. Every image becomes a new
+  layer above the active one, centered and scaled to fit, with one undo step
+  for the layer and its pixels.
+- Oversized imports are downscaled during decoding (50 MB file cap, 8192 px
+  sides, 33 megapixels), invalid files fail with a toast, and large files show
+  an "Importing image..." message while they decode.
+- A persisted "Adjust after import" toggle in the layers panel header menu
+  (default on) starts a floating transform on single-file imports. Multi-file
+  selections skip the transform.
+- A dev-only import self-test that round-trips a transparent PNG, a 3000 px
+  photo, and an invalid file through import, undo, and redo.
 - An in-memory `.inkwell` project format: validated manifest, cached PNG layer
   encoding, a flattened thumbnail, zip packing, and a loader that builds a new
   document without touching the open one.
@@ -850,3 +862,46 @@ I had leftover opencode go credits so this was a project I created as an experim
   `static/favicon.png` are the same mark for the web favicon.
 - The Rust setup hook applies the bundled default icon to every window, so dev
   builds show it in the title bar and taskbar as well as packaged builds.
+- Image import decoding lives in `src/lib/engine/importImage.ts`. Files over
+  50 MB are rejected before decoding; images over 8192 px on a side or 33
+  million pixels are decoded a second time with `createImageBitmap` resize
+  options (`resizeQuality: "high"`) so no canvas above the limits is ever
+  allocated. A small image keeps `scale = 1` and is drawn with smoothing off so
+  its pixels stay exact; a downscaled image uses high-quality smoothing.
+- `fitPlacement` centers the placed image and returns `{ x, y, scale }`. Its
+  `x`/`y` are rounded from the rounded draw size, so the drawn rectangle, the
+  selection rectangle, and the transform frame all line up.
+- `Document.importImageAsLayer` inserts the layer above the active one and
+  records the added layer object plus its pixels in a single `Import Image`
+  history entry, so undo removes the layer and redo reinserts the same object
+  with identical pixels. Reusing the object keeps redo bit-exact.
+- Single-file imports select the placed rectangle and start a floating
+  transform inside the same import history entry, mirroring paste. Undo after a
+  commit therefore goes transform first, then import, as expected. The
+  transform start also means the imported pixels can be nudged or scaled
+  immediately without a second gesture.
+- Multi-file imports skip the adjust transform because five transforms in a row
+  would interrupt the flow. Files import sequentially, awaiting each decode; if
+  the 20-layer cap is reached the loop stops and reports how many files were
+  imported (for example "Imported 3 of 5, layer limit reached").
+- The layers panel header has an Import button that synchronously clicks a
+  hidden multi-file input, so the browser treats the picker as a user gesture.
+  The input's value is cleared before the async import starts so choosing the
+  same file again still fires `change`.
+- The "Adjust after import" toggle is stored under
+  `inkwell.adjustAfterImport` as `"1"`/`"0"` (default on) and restored by
+  `ToolState` on startup.
+- Drag-and-drop is wired on the workspace only when
+  `matchMedia("(any-pointer: fine)")` reports a pointing device, so touch-only
+  Android devices keep their native behavior. The Tauri window sets
+  `dragDropEnabled: false` so WebView2 delivers HTML5 drop events with `File`
+  objects instead of swallowing them as native Tauri drops.
+- Importing while a transform is floating commits it first. If a stroke is
+  somehow still active the document refuses with "Finish the current stroke
+  first" instead of touching pixels mid-stroke.
+- The dev import self-test generates its PNGs with `OffscreenCanvas`, imports a
+  100x100 transparent logo (checks transparent margins and an opaque center), a
+  3000x3000 photo into a 2048 document (checks scaling and the layer name), a
+  10000 px wide image (checks decode downscaling), and an invalid file (checks
+  the message and that no layer was added). It then checks undo/redo counts and
+  FNV pixel hashes through the real `History`.

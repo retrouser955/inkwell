@@ -1,12 +1,14 @@
 <script lang="ts">
   import type { BlendMode } from "$lib/engine/layer";
   import { layers, type LayerInfo } from "$lib/state/layers.svelte";
+  import { tools } from "$lib/state/tools.svelte";
 
   interface Props {
     onNotice: (message: string) => void;
+    onImportImages: (files: File[]) => void;
   }
 
-  let { onNotice }: Props = $props();
+  let { onNotice, onImportImages }: Props = $props();
 
   const BLEND_LABELS: Record<BlendMode, string> = {
     normal: "Normal",
@@ -39,6 +41,8 @@
 
   let menuLayerId = $state<string | null>(null);
   let menuTop = $state(0);
+  let headerMenuOpen = $state(false);
+  let fileInput = $state<HTMLInputElement | null>(null);
 
   let renamingId = $state<string | null>(null);
   let renameValue = $state("");
@@ -120,6 +124,28 @@
     }
   }
 
+  /** Opens the picker synchronously so the browser keeps the user gesture. */
+  function openImportPicker(): void {
+    if (!layers.canAddLayer) return;
+    fileInput?.click();
+  }
+
+  function handleImportInput(event: Event): void {
+    const input = event.currentTarget;
+    if (!(input instanceof HTMLInputElement)) return;
+
+    const files = input.files ? Array.from(input.files) : [];
+    // Reset first so choosing the same file again still fires `change`.
+    input.value = "";
+
+    if (files.length > 0) onImportImages(files);
+  }
+
+  function toggleHeaderMenu(): void {
+    menuLayerId = null;
+    headerMenuOpen = !headerMenuOpen;
+  }
+
   function selectLayer(id: string): void {
     if (draggingId !== null) return;
     layers.setActive(id);
@@ -132,6 +158,7 @@
 
   function openMenu(event: MouseEvent, id: string): void {
     event.stopPropagation();
+    headerMenuOpen = false;
 
     const button = event.currentTarget;
     const panel = panelElement;
@@ -383,6 +410,21 @@
     <span class="layer-count">{layers.layers.length}/{layers.maxLayers}</span>
     <button
       type="button"
+      class="import-button"
+      aria-label="Import image"
+      title={layers.canAddLayer ? "Import image" : "Layer limit reached"}
+      disabled={!layers.canAddLayer}
+      onclick={openImportPicker}
+    >
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 4v10"></path>
+        <path d="M8 10l4 4 4-4"></path>
+        <path d="M5 19h14"></path>
+      </svg>
+      <span>Import</span>
+    </button>
+    <button
+      type="button"
       class="add-button"
       aria-label="Add layer"
       title={layers.canAddLayer ? "Add layer" : "Layer limit reached"}
@@ -394,7 +436,51 @@
         <path d="M5 12h14"></path>
       </svg>
     </button>
+    <button
+      type="button"
+      class="add-button header-menu-button"
+      aria-label="Layers options"
+      aria-expanded={headerMenuOpen}
+      title="Layers options"
+      onclick={toggleHeaderMenu}
+    >
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="5" r="1.4"></circle>
+        <circle cx="12" cy="12" r="1.4"></circle>
+        <circle cx="12" cy="19" r="1.4"></circle>
+      </svg>
+    </button>
+    <input
+      class="file-input"
+      type="file"
+      accept="image/png,image/jpeg,image/webp"
+      multiple
+      bind:this={fileInput}
+      onchange={handleImportInput}
+      aria-hidden="true"
+      tabindex="-1"
+    />
   </div>
+
+  {#if headerMenuOpen}
+    <div
+      class="menu-scrim"
+      onclick={() => (headerMenuOpen = false)}
+      aria-hidden="true"
+    ></div>
+    <div class="header-menu" role="menu">
+      <button
+        type="button"
+        class="menu-item toggle-item"
+        role="menuitemcheckbox"
+        aria-checked={tools.adjustAfterImport}
+        onclick={() => tools.setAdjustAfterImport(!tools.adjustAfterImport)}
+      >
+        <span>Adjust after import</span>
+        <span class="check">{tools.adjustAfterImport ? "✓" : ""}</span>
+      </button>
+    </div>
+  {/if}
 
   {#if activeLayer}
     <div class="controls">
@@ -733,6 +819,58 @@
     stroke-linecap: round;
   }
 
+  .header-menu-button svg {
+    width: 18px;
+    height: 18px;
+    fill: currentColor;
+    stroke: none;
+  }
+
+  .import-button {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 44px;
+    padding: 0 10px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 9px;
+    outline: none;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.82);
+    font-size: 12px;
+    white-space: nowrap;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .import-button:hover {
+    background-color: rgba(255, 255, 255, 0.08);
+  }
+
+  .import-button:focus-visible {
+    background-color: rgba(255, 255, 255, 0.12);
+  }
+
+  .import-button:disabled {
+    opacity: 0.35;
+    cursor: default;
+    background: transparent;
+  }
+
+  .import-button svg {
+    width: 17px;
+    height: 17px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .file-input {
+    display: none;
+  }
+
   .controls {
     padding: 2px 14px 10px;
     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
@@ -991,6 +1129,32 @@
     inset: 0;
     z-index: 5;
     border-radius: 14px;
+  }
+
+  .header-menu {
+    position: absolute;
+    top: 48px;
+    right: 8px;
+    z-index: 6;
+    box-sizing: border-box;
+    width: 210px;
+    padding: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 12px;
+    background-color: rgba(32, 32, 32, 0.99);
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+  }
+
+  .toggle-item {
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .check {
+    min-width: 14px;
+    color: #7aa2ff;
+    font-size: 13px;
+    text-align: right;
   }
 
   .layer-menu {

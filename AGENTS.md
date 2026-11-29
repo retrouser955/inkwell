@@ -125,3 +125,14 @@ Vector tools, text, animation, cloud, accounts, mobile.
 - pixel flips (flipDocument) must also flip the mask.
 - No allocation in pointermove paths (lasso points use a growable preallocated
   buffer).
+
+## Import rules
+- Image import code lives in src/lib/engine/importImage.ts (pure TS, no Svelte,
+  no Tauri). The file picker lives in the UI layer.
+- Imported images always become NEW layers. Never draw onto an existing layer.
+- Decode with createImageBitmap, close the bitmap after drawing, and never keep
+  full-size copies around.
+- Reject or downscale oversized images before allocating canvases. Never let a
+  bad file crash the app; show a toast.
+- One import = one history entry (layer add with its pixels).
+- Respect the 20-layer cap.

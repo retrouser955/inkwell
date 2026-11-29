@@ -17,6 +17,7 @@ import type {
 
 const STORAGE_KEY = "inkwell.stabilization";
 const SIZES_KEY = "inkwell.brushSizes";
+const ADJUST_AFTER_IMPORT_KEY = "inkwell.adjustAfterImport";
 
 const MIN_SIZE = 1;
 const MAX_SIZE = 256;
@@ -87,6 +88,8 @@ export class ToolState {
   wandSample = $state<WandSample>("layer");
   transformUniform = $state(true);
   transformSnap = $state(false);
+  /** Start a floating transform for single-file imports when enabled. */
+  adjustAfterImport = $state(true);
   /** Non-null once the user edits the active brush's stabilization. */
   stabilizationOverride = $state<StabilizerSettings | null>(null);
   /** Persisted overrides for every brush the user has edited, by brush id. */
@@ -206,6 +209,11 @@ export class ToolState {
     this.persist();
   }
 
+  setAdjustAfterImport(adjust: boolean): void {
+    this.adjustAfterImport = adjust;
+    this.persistAdjustAfterImport();
+  }
+
   /** Re-applies the saved override for the active brush after a brush switch. */
   private loadBrushStabilization(): void {
     const stored = this.stabilizationByBrush[this.activeBrushId];
@@ -224,6 +232,7 @@ export class ToolState {
   private restore(): void {
     this.restoreStabilization();
     this.restoreSizes();
+    this.restoreAdjustAfterImport();
   }
 
   private restoreStabilization(): void {
@@ -278,6 +287,31 @@ export class ToolState {
       this.loadBrushSize();
     } catch {
       // Ignore missing, blocked, or malformed storage.
+    }
+  }
+
+  private restoreAdjustAfterImport(): void {
+    if (typeof localStorage === "undefined") return;
+
+    try {
+      const text = localStorage.getItem(ADJUST_AFTER_IMPORT_KEY);
+      if (text === null) return;
+      this.adjustAfterImport = text === "1";
+    } catch {
+      // Ignore missing, blocked, or malformed storage.
+    }
+  }
+
+  private persistAdjustAfterImport(): void {
+    if (typeof localStorage === "undefined") return;
+
+    try {
+      localStorage.setItem(
+        ADJUST_AFTER_IMPORT_KEY,
+        this.adjustAfterImport ? "1" : "0",
+      );
+    } catch {
+      // Storage may be full or blocked; the session still works.
     }
   }
 

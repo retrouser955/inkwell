@@ -2,8 +2,9 @@
   import { untrack } from "svelte";
   import { BrushEngine } from "$lib/engine/brush";
   import { getBrushPreset } from "$lib/engine/brushes/presets";
-  import { Document } from "$lib/engine/document";
+  import { Document, MAX_LAYERS } from "$lib/engine/document";
   import { exportJpg, exportPng } from "$lib/engine/export";
+  import { decodeImageFile } from "$lib/engine/importImage";
   import type { ImageBackground } from "$lib/engine/export";
   import { History } from "$lib/engine/history";
   import { ViewportInput } from "$lib/engine/input";
@@ -482,6 +483,92 @@
     return "select";
   };
 
+  const LARGE_IMPORT_BYTES = 10 * 1024 * 1024;
+  const dragDropEnabled =
+    typeof window !== "undefined" &&
+    window.matchMedia("(any-pointer: fine)").matches;
+
+  const isSupportedImageFile = (file: File): boolean =>
+    file.type === "image/png" ||
+    file.type === "image/jpeg" ||
+    file.type === "image/webp";
+
+  /**
+   * Imports files one at a time, awaiting each. A multi-file selection skips
+   * the adjust transform so the user is not forced through one per file.
+   */
+  const importImages = async (files: File[]): Promise<void> => {
+    const doc = workspace?.document;
+    if (!doc) return;
+    if (doc.floatingSelection) doc.commitTransform();
+
+    const multiple = files.length > 1;
+    let imported = 0;
+    let stoppedAtCap = false;
+
+    for (const file of files) {
+      if (workspace?.document !== doc) return;
+
+      if (doc.layers.length >= MAX_LAYERS) {
+        stoppedAtCap = true;
+        break;
+      }
+
+      if (file.size > LARGE_IMPORT_BYTES) showToast("Importing image...");
+
+      try {
+        const canvas = await decodeImageFile(file);
+        if (workspace?.document !== doc) return;
+
+        const layer = doc.importImageAsLayer(
+          canvas,
+          file.name,
+          !multiple && tools.adjustAfterImport,
+        );
+        if (!layer) {
+          stoppedAtCap = doc.layers.length >= MAX_LAYERS;
+          break;
+        }
+
+        imported++;
+        showToast(`Imported ${layer.name}`);
+
+        if (doc.floatingSelection) {
+          toolBeforeTransform = currentPaintTool();
+          tools.setTool("transform");
+        }
+      } catch (error) {
+        showToast(
+          error instanceof Error ? error.message : "Could not read image",
+        );
+      }
+    }
+
+    if (stoppedAtCap) {
+      showToast(
+        `Imported ${imported} of ${files.length}, layer limit reached`,
+      );
+    }
+  };
+
+  const handleDragOver = (event: DragEvent): void => {
+    if (!dragDropEnabled || galleryOpen) return;
+    const transfer = event.dataTransfer;
+    if (!transfer || !Array.from(transfer.types).includes("Files")) return;
+    event.preventDefault();
+    transfer.dropEffect = "copy";
+  };
+
+  const handleDrop = (event: DragEvent): void => {
+    if (!dragDropEnabled || galleryOpen) return;
+    const transfer = event.dataTransfer;
+    if (!transfer) return;
+    event.preventDefault();
+
+    const files = Array.from(transfer.files).filter(isSupportedImageFile);
+    if (files.length > 0) void importImages(files);
+  };
+
   const startTransform = () => {
     const doc = workspace?.document;
     if (!doc || doc.floatingSelection) return;
@@ -690,6 +777,11 @@
         );
         await runProjectSelfTest();
 
+        const { runImportSelfTest } = await import(
+          "$lib/dev/importSelfTest"
+        );
+        await runImportSelfTest();
+
         const { runFlipSelfTest } = await import(
           "$lib/dev/flipSelfTest"
         );
@@ -812,7 +904,11 @@
   }
 </script>
 
-<main class="workspace">
+<main
+  class="workspace"
+  ondragover={handleDragOver}
+  ondrop={handleDrop}
+>
   <canvas
     class="canvas"
     class:select-tool={tools.tool === "select"}
@@ -832,6 +928,7 @@
       onUndo={undo}
       onRedo={redo}
       onNotice={showToast}
+      onImportImages={importImages}
       onOpenGallery={() => {
         galleryOpen = true;
       }}

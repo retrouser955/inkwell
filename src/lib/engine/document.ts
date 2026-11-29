@@ -10,8 +10,13 @@ import {
   createCompositeBuffers,
 } from "./renderer";
 import type { CompositeBuffers } from "./renderer";
+import { fitPlacement } from "./importImage";
 import { scanMaskBounds, Selection } from "./selection/selection";
-import type { SelectMode, SelectionSource } from "./selection/selection";
+import type {
+  SelectMode,
+  SelectionBounds,
+  SelectionSource,
+} from "./selection/selection";
 import type { SelectionPreview } from "./selection/selectTool";
 import {
   getSelectionClipboard,
@@ -315,6 +320,134 @@ export class Document {
     );
 
     this.emitChange();
+    return layer;
+  }
+
+  /**
+   * Inserts an imported image as a new layer above the active one. The layer
+   * add and its pixels share one history entry. When `adjustAfterImport` is
+   * set, the placed rectangle is selected and a floating transform begins, the
+   * same way paste works, so the user can reposition the image immediately.
+   */
+  importImageAsLayer(
+    image: OffscreenCanvas,
+    filename: string,
+    adjustAfterImport = false,
+  ): Layer | null {
+    this.ensureTransformCommitted();
+    if (this.strokeActive) {
+      this.emitNotice("Finish the current stroke first");
+      return null;
+    }
+    if (this.layers.length >= MAX_LAYERS) {
+      this.emitNotice("Layer limit reached (20)");
+      return null;
+    }
+
+    const imageWidth = image.width;
+    const imageHeight = image.height;
+    if (imageWidth <= 0 || imageHeight <= 0) return null;
+
+    const placement = fitPlacement(
+      imageWidth,
+      imageHeight,
+      this.width,
+      this.height,
+    );
+    const drawWidth = Math.max(1, Math.round(imageWidth * placement.scale));
+    const drawHeight = Math.max(1, Math.round(imageHeight * placement.scale));
+    const drawX = placement.x;
+    const drawY = placement.y;
+
+    const layer = createLayer(this.newLayerId(), this.width, this.height, {
+      name: layerNameFromFilename(filename),
+    });
+    const context = layer.canvas.getContext("2d");
+    if (!context) return null;
+
+    context.imageSmoothingEnabled = placement.scale !== 1;
+    if (placement.scale !== 1) {
+      context.imageSmoothingQuality = "high";
+    }
+    context.drawImage(image, drawX, drawY, drawWidth, drawHeight);
+    markLayerDirty(layer);
+
+    const anchorIndex = this.indexOf(this.activeLayerId);
+    const index = anchorIndex < 0 ? this.layers.length : anchorIndex + 1;
+    const previousActiveId = this.activeLayerId;
+
+    this.layers.splice(index, 0, layer);
+    this.activeLayerId = layer.id;
+
+    const oldBounds = this.selection.bounds;
+    let newBounds: SelectionBounds | null = null;
+    let maskRect: Rect | null = null;
+    let maskBefore: ImageData | null = null;
+    let maskAfter: ImageData | null = null;
+
+    if (adjustAfterImport) {
+      const mask = new OffscreenCanvas(this.width, this.height);
+      const maskContext = mask.getContext("2d");
+      if (maskContext) {
+        maskContext.fillStyle = "#ffffff";
+        maskContext.fillRect(drawX, drawY, drawWidth, drawHeight);
+        newBounds = scanMaskBounds(mask);
+
+        maskRect = unionSelectionRects(
+          oldBounds,
+          newBounds,
+          this.width,
+          this.height,
+        );
+        const selectionContext = this.selection.mask.getContext("2d");
+        if (maskRect && selectionContext) {
+          maskBefore = selectionContext.getImageData(
+            maskRect.x,
+            maskRect.y,
+            maskRect.width,
+            maskRect.height,
+          );
+        }
+
+        this.selection.replaceMask(mask, newBounds);
+
+        if (maskRect && selectionContext) {
+          maskAfter = selectionContext.getImageData(
+            maskRect.x,
+            maskRect.y,
+            maskRect.width,
+            maskRect.height,
+          );
+        }
+      }
+    }
+
+    this.pushHistory(
+      new DocumentEditEntry(
+        "Import Image",
+        this.layerBytes() +
+          (maskBefore?.data.byteLength ?? 0) +
+          (maskAfter?.data.byteLength ?? 0),
+        () => {
+          this.removeLayerObject(layer.id);
+          this.activeLayerId = this.fallbackActiveId(previousActiveId);
+          if (maskRect && maskBefore) {
+            this.selection.restoreRegion(maskBefore, maskRect, oldBounds);
+          }
+        },
+        () => {
+          this.layers.splice(Math.min(index, this.layers.length), 0, layer);
+          this.activeLayerId = layer.id;
+          if (maskRect && maskAfter) {
+            this.selection.restoreRegion(maskAfter, maskRect, newBounds);
+          }
+        },
+      ),
+    );
+
+    this.emitChange();
+
+    if (newBounds) this.beginTransform();
     return layer;
   }
 
@@ -1729,6 +1862,15 @@ class DocumentEditEntry implements HistoryEntry {
   redo(): void {
     this.redoAction();
   }
+}
+
+/** Filename without its extension, trimmed to the 24-character layer limit. */
+function layerNameFromFilename(filename: string): string {
+  const trimmed = filename.trim();
+  const dot = trimmed.lastIndexOf(".");
+  const base = dot > 0 ? trimmed.slice(0, dot) : trimmed;
+  const name = base.trim().slice(0, 24);
+  return name.length > 0 ? name : "Image";
 }
 
 function readLayerProperties(layer: Layer): LayerProperties {
