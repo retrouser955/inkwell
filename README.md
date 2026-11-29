@@ -80,6 +80,12 @@ Android tablets.
 - Minimal UI: translucent top bar (brush/eraser, undo, redo, canvas flips,
   color), vertical size and opacity sliders, HSV color picker, and a brush-size
   cursor.
+- A single HSV color state (`src/lib/state/color.svelte.ts`) with derived RGB and
+  hex, used by the brush engine, selection fill, and the color picker. Pure
+  conversion and hex-parsing helpers live in `src/lib/engine/color.ts`.
+- A dev-only color self-test that round-trips 1000 random RGB colors through
+  HSV, checks hue retention across black and white, and covers hex parsing edge
+  cases.
 - Pen and mouse drawing; touch gestures for pan, pinch zoom, rotate,
   two-finger tap undo, and three-finger tap redo.
 - Pen and mouse input routed through a screen-space stroke stabilizer with off,
@@ -905,3 +911,20 @@ I had leftover opencode go credits so this was a project I created as an experim
   10000 px wide image (checks decode downscaling), and an invalid file (checks
   the message and that no layer was added). It then checks undo/redo counts and
   FNV pixel hashes through the real `History`.
+- Color state keeps HSV as the source of truth: `ColorState.rgb` and `.hex` are
+  derived. `setRGB`/`setHex` keep the previous hue when the incoming color is
+  achromatic (`s = 0`) or black (`v = 0`), and keep the previous saturation for
+  black as well, so picking gray or black does not reset the picker.
+- `hsvToRgb`/`rgbToHsv` allocate their result; `hsvToRgbInto`/`rgbToHsvInto`
+  write into a reusable output object. RGB channels are rounded to 0..255
+  integers, HSV hue is wrapped to 0..360, and saturation/value are clamped to
+  0..1. `parseHex` accepts 3- and 6-digit hex with or without `#`.
+- `BrushEngine.color` is an `RGB` object. The engine caches the CSS tint string
+  and rebuilds it only when a channel changes, then selects the matching entry
+  from the existing tinted-tip cache, so changing color never regenerates the
+  procedural tip mask. The color picker drives the shared `color` instance
+  directly instead of keeping its own HSV copy.
+- The color self-test uses a fixed `mulberry32` seed, so the 1000-color
+  round-trip is deterministic. It requires a maximum channel error of 1 after
+  `rgbToHsv` -> `hsvToRgb` and runs from `?selftest` or F3 before the other dev
+  self-tests.

@@ -52,7 +52,7 @@ export function runStabilizedStrokeSelfTest(): SelfTestResult {
   );
   brush.size = 5;
   brush.opacity = 1;
-  brush.color = "#000000";
+  brush.color = { r: 0, g: 0, b: 0 };
   brush.mode = "brush";
   brush.stabilization.mode = "rope";
   brush.stabilization.amount = 0.7;

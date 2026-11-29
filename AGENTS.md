@@ -136,3 +136,17 @@ Vector tools, text, animation, cloud, accounts, mobile.
   bad file crash the app; show a toast.
 - One import = one history entry (layer add with its pixels).
 - Respect the 20-layer cap.
+
+## Color rules
+- Color math lives in src/lib/engine/color.ts (pure TS). Color state lives in
+  src/lib/state/color.svelte.ts. UI never converts colors itself.
+- HSV (h 0..360, s 0..1, v 0..1) is the source of truth. RGB and hex are
+  derived. When s = 0 or v = 0, setting RGB/hex must preserve the current hue.
+- All colors are sRGB. The engine receives colors as {r,g,b} 0..255 integers.
+- Color picker interactions use Pointer Events with capture, work with pen and
+  mouse, and never allocate per move.
+- Eyedropper reads only a tiny region (max 9x9) through a reusable small canvas
+  created with willReadFrequently: true. Never getImageData the full document.
+- Throttle eyedropper sampling to one per animation frame.
+- Eyedropper never changes pixels or history. Picking does not add to undo.
+- Recent colors are recorded on stroke commit, not on every color change.

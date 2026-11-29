@@ -15,6 +15,7 @@
   import { TransformTool } from "$lib/engine/selection/transform";
   import { Viewport } from "$lib/engine/viewport";
   import { tools } from "$lib/state/tools.svelte";
+  import { color } from "$lib/state/color.svelte";
   import { layers } from "$lib/state/layers.svelte";
   import { project } from "$lib/state/project.svelte";
   import { pickProjectFile, saveExportFile } from "$lib/storage/exports";
@@ -433,7 +434,7 @@
   };
 
   const fillSelectionPixels = () => {
-    if (workspace?.document.fillSelection(tools.color)) {
+    if (workspace?.document.fillSelection(color.hex)) {
       showToast("Filled selection");
     }
   };
@@ -767,6 +768,11 @@
 
     const runSelfTest = () => {
       void (async () => {
+        const { runColorSelfTest } = await import(
+          "$lib/dev/colorSelfTest"
+        );
+        runColorSelfTest();
+
         const { runLayerSelfTest } = await import(
           "$lib/dev/layerSelfTest"
         );
@@ -850,7 +856,7 @@
       engine.preset = activeBrush;
       engine.size = tools.size;
       engine.opacity = tools.opacity;
-      engine.color = tools.color;
+      engine.color = color.rgb;
       engine.mode = tools.tool === "eraser" ? "eraser" : "brush";
 
       const stabilization = tools.stabilization;

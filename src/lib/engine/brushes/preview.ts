@@ -43,7 +43,7 @@ export function getBrushPreview(preset: BrushPreset): OffscreenCanvas {
   engine.mode = isEraser ? "eraser" : "brush";
   engine.size = previewSize(preset) * PREVIEW_SCALE;
   engine.opacity = preset.opacity.default;
-  engine.color = INK_COLOR;
+  engine.color = { r: 31, g: 31, b: 31 };
 
   const layerContext = inkDocument.activeLayer.canvas.getContext("2d");
   if (isDirect && layerContext) {

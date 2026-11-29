@@ -76,7 +76,6 @@ const defaultBrush = getBrushPreset(DEFAULT_BRUSH_ID);
 
 export class ToolState {
   tool = $state<BrushMode | "select" | "transform">("brush");
-  color = $state("#1a1a1a");
   activeBrushId = $state(DEFAULT_BRUSH_ID);
   /** Brush size in document pixels, remembered per brush and persisted. */
   private sizeValue = $state(defaultBrush.size.default);

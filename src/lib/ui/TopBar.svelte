@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tools } from "$lib/state/tools.svelte";
+  import { color } from "$lib/state/color.svelte";
   import { project } from "$lib/state/project.svelte";
   import { layers } from "$lib/state/layers.svelte";
   import type { ImageBackground } from "$lib/engine/export";
@@ -351,7 +352,7 @@
     >
       <span
         class="swatch-dot"
-        style={`background-color:${tools.color}`}
+        style={`background-color:${color.hex}`}
       ></span>
     </button>
 

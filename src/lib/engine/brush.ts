@@ -7,6 +7,7 @@ import type {
   PressureCurve,
   TipKind,
 } from "./brushes/types";
+import type { RGB } from "./color";
 import type { Document, Layer } from "./document";
 import { StrokeEntry } from "./history";
 import type { History, Rect } from "./history";
@@ -31,7 +32,8 @@ export class BrushEngine {
   opacity: number;
   /** Live stabilizer override; input configures the stabilizer from this. */
   readonly stabilization: StabilizerSettings;
-  color = "#1a1a1a";
+  /** Ink color in sRGB bytes, fed by ColorState.rgb. */
+  color: RGB = { r: 26, g: 26, b: 26 };
   mode: BrushMode = "brush";
 
   private readonly document: Document;
@@ -51,6 +53,10 @@ export class BrushEngine {
   private tintCanvas: OffscreenCanvas | null = null;
   private tintCanvasMask: TipMask | null = null;
   private tintCanvasColor = "";
+  private tintColorCss = "rgb(26, 26, 26)";
+  private tintColorR = 26;
+  private tintColorG = 26;
+  private tintColorB = 26;
 
   private grainActive = false;
   private grainIntensity = 0;
@@ -1014,18 +1020,32 @@ export class BrushEngine {
   }
 
   private tintedTip(mask: TipMask): OffscreenCanvas {
+    const color = this.color;
+
+    // Convert to a CSS color only when the bytes change, never per stamp.
+    if (
+      color.r !== this.tintColorR ||
+      color.g !== this.tintColorG ||
+      color.b !== this.tintColorB
+    ) {
+      this.tintColorR = color.r;
+      this.tintColorG = color.g;
+      this.tintColorB = color.b;
+      this.tintColorCss = `rgb(${color.r}, ${color.g}, ${color.b})`;
+    }
+
     if (
       this.tintCanvas &&
       this.tintCanvasMask === mask &&
-      this.tintCanvasColor === this.color
+      this.tintCanvasColor === this.tintColorCss
     ) {
       return this.tintCanvas;
     }
 
-    const tinted = getTintedTip(mask, this.color);
+    const tinted = getTintedTip(mask, this.tintColorCss);
     this.tintCanvas = tinted;
     this.tintCanvasMask = mask;
-    this.tintCanvasColor = this.color;
+    this.tintCanvasColor = this.tintColorCss;
     return tinted;
   }
 
