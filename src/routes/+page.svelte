@@ -243,7 +243,15 @@
       inkDocument,
       untrack(() => getBrushPreset(tools.activeBrushId)),
       historyManager,
-      () => inkDocument.emitChange(),
+      () => {
+        if (inkDocument.strokeActive) {
+          // Preview ticks only repaint; only a committed change marks the
+          // project dirty and schedules an autosave.
+          renderer.markDirty();
+        } else {
+          inkDocument.emitChange();
+        }
+      },
       showToast,
       () => recentColors.push(color.hex),
     );
@@ -302,6 +310,7 @@
         tools.restorePreviousTool();
       },
     };
+    input.onHoldToPick = () => tools.selectEyedropper();
     hasSelection = !inkDocument.selection.isEmpty();
 
     untrack(() => {
@@ -908,7 +917,7 @@
         const { runEyedropperSelfTest } = await import(
           "$lib/dev/eyedropperSelfTest"
         );
-        runEyedropperSelfTest();
+        await runEyedropperSelfTest();
 
         const { runLayerSelfTest } = await import(
           "$lib/dev/layerSelfTest"
@@ -1014,6 +1023,8 @@
 
     current.input.selectActive = tools.tool === "select";
     current.input.setEyedropperActive(tools.tool === "eyedropper");
+    current.input.holdToPick = tools.holdToPick;
+    current.input.barrelButtonPicks = tools.barrelButtonPicks;
     if (tools.tool === "eyedropper") cursor.visible = false;
     current.selectTool.shape = tools.selectShape;
     current.selectTool.mode = tools.selectMode;

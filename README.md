@@ -93,9 +93,17 @@ Android tablets.
 - An eyedropper tool with 1, 3, 5, and 9 px sampling, all-layers or
   current-layer sources, a live magnifier loupe, keyboard `I` and hold-`Alt`
   activation, and an options popover on the top-bar button.
+- Press-and-hold picking: holding a brush, smudge, or blur stroke still for
+  450 ms (within 6 screen px) cancels the stroke and picks the color under the
+  pen. The canceled stamp leaves no pixels, no history entry, and no autosave.
+  Quick dots and moving strokes stay normal strokes.
+- Persisted "Hold to pick color" (default on) and "Barrel button picks color"
+  (default off) options in the eyedropper popover. The barrel-button pick works
+  while the pen button is held and never opens a context menu.
 - A dev-only eyedropper self-test that checks blended/opacity compositing,
-  active-layer sampling, 50% alpha unpremultiplied RGB, clamped corners, and
-  composite refresh after a document change.
+  active-layer sampling, 50% alpha unpremultiplied RGB, clamped corners,
+  composite refresh after a document change, and simulated 500 ms hold versus
+  fast-stroke pointer gestures.
 - Pen and mouse drawing; touch gestures for pan, pinch zoom, rotate,
   two-finger tap undo, and three-finger tap redo.
 - Pen and mouse input routed through a screen-space stroke stabilizer with off,
@@ -1022,3 +1030,46 @@ I had leftover opencode go credits so this was a project I created as an experim
   expected color values within +-1, the 50% alpha patch within +-2, clamps both
   size-9 corners, and repaints the base to prove the cached composite
   recomposites after `dirtyVersion` changes.
+- Press-and-hold picking lives in `ViewportInput`. `beginStroke` stamps and
+  renders immediately, then arms one 450 ms timer. A move of 6 or more screen
+  pixels clears the timer permanently for that press, so a stroke that has moved
+  past the threshold can never be converted. Pointerup, pointercancel, window
+  blur, tool teardown, and the barrel conversion all clear it as well.
+- At 450 ms, `BrushEngine.cancel()` drops the stroke. Normal brushes only ever
+  wrote into the stroke buffers, so cancel clears the stroke's raw rect and
+  resets the stroke flags. Smudge and blur write to the layer live, so cancel
+  restores the full-layer backup captured at pointerdown. Cancel never pushes
+  history and never emits a document change. It bumps `dirtyVersion` so the
+  renderer's cached composite (which contains the preview) is rebuilt; the input
+  then asks the renderer to redraw through its own callback.
+- The brush's `onChange` callback in the page only marks the renderer dirty
+  while `document.strokeActive` is true. A committed stroke emits the normal
+  document change, which marks the project dirty and schedules autosave. A
+  canceled hold therefore leaves a clean project, and a long smudge no longer
+  schedules autosave mid-stroke.
+- The hold conversion keeps the pointer captured and immediately starts an
+  eyedropper pick at the last pointer position. `onHoldToPick` asks the page to
+  select the eyedropper, which records `previousTool`; release applies the color
+  and restores that tool. A 10 ms `navigator.vibrate` call is attempted when the
+  API exists and failures are ignored.
+- Pen barrel picking is enabled only for `pointerType === "pen"` with
+  `barrelButtonPicks` on. A pointerdown with `button === 2` or `buttons & 2`
+  converts to a pick (canceling an active stroke), and a pointermove that starts
+  reporting `buttons & 2` mid-stroke converts too. It is ignored while a
+  transform or another pointer interaction owns the gesture. The branch calls
+  `preventDefault`, and the app-wide context-menu handler also blocks the menu.
+- The two eyedropper gesture settings persist together under
+  `inkwell.eyedropper` as `{ holdToPick, barrelButtonPicks }`, validated as
+  booleans on load. Defaults are hold on and barrel off.
+- The loupe label is placed below the circle when there is room and above it
+  otherwise, with both axes clamped to the viewport, so it never covers the
+  magnified view and stays visible after resize or rotation. The overlay
+  redraws on every resize through `resizeRopeOverlay`, and the color popover
+  uses a viewport-relative `max-width` so it reflows instead of clipping.
+- Corrupt `inkwell.colorSwatches` JSON now explicitly resets both recent and
+  saved lists to empty instead of relying on their initial values.
+- The gesture self-test dispatches synthetic pen pointer events on a
+  transparent, layout-participating canvas: a 500 ms hold must call
+  `onHoldToPick`, leave history empty, and leave the layer hash unchanged, while
+  a move past 6 px must commit exactly one entry. A quick tap is also checked to
+  stay a normal stroke.

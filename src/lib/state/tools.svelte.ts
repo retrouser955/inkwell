@@ -24,6 +24,7 @@ export type Tool = BrushMode | "select" | "transform" | "eyedropper";
 const STORAGE_KEY = "inkwell.stabilization";
 const SIZES_KEY = "inkwell.brushSizes";
 const ADJUST_AFTER_IMPORT_KEY = "inkwell.adjustAfterImport";
+const EYEDROPPER_KEY = "inkwell.eyedropper";
 
 const MIN_SIZE = 1;
 const MAX_SIZE = 256;
@@ -86,6 +87,10 @@ export class ToolState {
   previousTool = $state<Tool>("brush");
   eyedropperSize = $state<EyedropperSize>(1);
   eyedropperSource = $state<EyedropperSource>("all");
+  /** Press-and-hold a drawing stroke to pick its color. */
+  holdToPick = $state(true);
+  /** Use the pen barrel button to pick a color while held. */
+  barrelButtonPicks = $state(false);
   activeBrushId = $state(DEFAULT_BRUSH_ID);
   /** Brush size in document pixels, remembered per brush and persisted. */
   private sizeValue = $state(defaultBrush.size.default);
@@ -205,6 +210,16 @@ export class ToolState {
         : previous;
   }
 
+  setHoldToPick(value: boolean): void {
+    this.holdToPick = value;
+    this.persistEyedropperOptions();
+  }
+
+  setBarrelButtonPicks(value: boolean): void {
+    this.barrelButtonPicks = value;
+    this.persistEyedropperOptions();
+  }
+
   setStabilization(patch: Partial<StabilizerSettings>): void {
     const current = this.stabilization;
     const next: StabilizerSettings = {
@@ -260,6 +275,7 @@ export class ToolState {
     this.restoreStabilization();
     this.restoreSizes();
     this.restoreAdjustAfterImport();
+    this.restoreEyedropperOptions();
   }
 
   private restoreStabilization(): void {
@@ -371,6 +387,43 @@ export class ToolState {
 
     try {
       localStorage.setItem(SIZES_KEY, JSON.stringify(this.sizeByBrush));
+    } catch {
+      // Storage may be full or blocked; the session still works.
+    }
+  }
+
+  private restoreEyedropperOptions(): void {
+    if (typeof localStorage === "undefined") return;
+
+    try {
+      const text = localStorage.getItem(EYEDROPPER_KEY);
+      if (!text) return;
+
+      const parsed: unknown = JSON.parse(text);
+      if (!isRecord(parsed)) return;
+
+      if (typeof parsed.holdToPick === "boolean") {
+        this.holdToPick = parsed.holdToPick;
+      }
+      if (typeof parsed.barrelButtonPicks === "boolean") {
+        this.barrelButtonPicks = parsed.barrelButtonPicks;
+      }
+    } catch {
+      // Ignore missing, blocked, or malformed storage.
+    }
+  }
+
+  private persistEyedropperOptions(): void {
+    if (typeof localStorage === "undefined") return;
+
+    try {
+      localStorage.setItem(
+        EYEDROPPER_KEY,
+        JSON.stringify({
+          holdToPick: this.holdToPick,
+          barrelButtonPicks: this.barrelButtonPicks,
+        }),
+      );
     } catch {
       // Storage may be full or blocked; the session still works.
     }

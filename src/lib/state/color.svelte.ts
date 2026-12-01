@@ -154,12 +154,18 @@ export class ColorSwatchState {
       if (!text) return;
 
       const parsed: unknown = JSON.parse(text);
-      if (!isRecord(parsed)) return;
+      if (!isRecord(parsed)) {
+        this.recents = [];
+        this.saved = [];
+        return;
+      }
 
       this.recents = sanitizeList(parsed.recents, MAX_RECENT_COLORS);
       this.saved = sanitizeList(parsed.saved, MAX_SAVED_SWATCHES);
     } catch {
-      // Ignore missing, blocked, or malformed storage.
+      // Corrupt storage must not break the picker: fall back to empty lists.
+      this.recents = [];
+      this.saved = [];
     }
   }
 

@@ -1,8 +1,15 @@
+import { BrushEngine } from "$lib/engine/brush";
+import { getBrushPreset } from "$lib/engine/brushes/presets";
 import { Document } from "$lib/engine/document";
 import { Eyedropper } from "$lib/engine/eyedropper";
 import type { SampledColor } from "$lib/engine/eyedropper";
+import { History } from "$lib/engine/history";
+import { ViewportInput } from "$lib/engine/input";
 import { markLayerDirty } from "$lib/engine/layer";
+import type { Layer } from "$lib/engine/layer";
 import { Canvas2DRenderer } from "$lib/engine/renderer";
+import { SelectTool } from "$lib/engine/selection/selectTool";
+import { TransformTool } from "$lib/engine/selection/transform";
 import { Viewport } from "$lib/engine/viewport";
 
 const PREFIX = "[eyedropper self-test]";
@@ -26,11 +33,11 @@ interface ExpectedColor {
 }
 
 /**
- * Dev-only check for the eyedropper sampler: the flattened composite pipeline,
- * active-layer sampling, alpha-weighted unpremultiplied averaging, clamped
- * corners, and recompositing after the document changes.
+ * Dev-only check for the eyedropper sampler and the press-and-hold / fast
+ * stroke gesture split: composite sampling, alpha averaging, clamped corners,
+ * recompositing, and stroke cancellation without history.
  */
-export function runEyedropperSelfTest(): SelfTestResult {
+export async function runEyedropperSelfTest(): Promise<SelfTestResult> {
   let passed = 0;
   let failed = 0;
 
@@ -240,11 +247,167 @@ export function runEyedropperSelfTest(): SelfTestResult {
   renderer.destroy();
   doc.dispose();
 
+  await checkHoldGestures(report);
+
   console.log(
     `${PREFIX} ${failed === 0 ? "ALL PASS" : `${failed} FAILED`} (${passed} checks)`,
   );
 
   return { passed, failed };
+}
+
+/**
+ * Simulates real pointer events on a visible-layout, transparent canvas to
+ * check the 450 ms hold conversion and that fast strokes stay normal strokes.
+ */
+async function checkHoldGestures(
+  report: (ok: boolean, label: string) => void,
+): Promise<void> {
+  const canvas = globalThis.document.createElement("canvas");
+  canvas.width = 200;
+  canvas.height = 200;
+  canvas.style.position = "fixed";
+  canvas.style.left = "0";
+  canvas.style.top = "0";
+  canvas.style.width = "200px";
+  canvas.style.height = "200px";
+  canvas.style.opacity = "0";
+  canvas.style.pointerEvents = "none";
+  canvas.setAttribute("aria-hidden", "true");
+  globalThis.document.body.appendChild(canvas);
+
+  const doc = new Document(SIZE, SIZE);
+  const viewport = new Viewport();
+  const history = new History(doc, () => {});
+  const brush = new BrushEngine(
+    doc,
+    getBrushPreset("dip-pen"),
+    history,
+    () => {},
+    () => {},
+  );
+  brush.size = 6;
+  brush.opacity = 1;
+  brush.color = { r: 0, g: 0, b: 0 };
+  brush.mode = "brush";
+
+  const selectTool = new SelectTool(doc, viewport, () => {});
+  const transformTool = new TransformTool(doc, viewport, () => {});
+  const input = new ViewportInput(
+    canvas,
+    viewport,
+    brush,
+    history,
+    selectTool,
+    transformTool,
+    () => {},
+    () => {},
+    () => {},
+  );
+  input.holdToPick = true;
+  input.barrelButtonPicks = false;
+
+  let holdPicks = 0;
+  let appliedCount = 0;
+  input.onHoldToPick = () => {
+    holdPicks++;
+  };
+  input.eyedropper = {
+    sample: () => ({ r: 12, g: 34, b: 56, a: 255 }),
+    hover: () => {},
+    apply: () => {
+      appliedCount++;
+    },
+    cancel: () => {},
+  };
+
+  const dispatch = (type: string, x: number, y: number): void => {
+    canvas.dispatchEvent(
+      new PointerEvent(type, {
+        pointerId: 1,
+        pointerType: "pen",
+        isPrimary: true,
+        clientX: x,
+        clientY: y,
+        button: 0,
+        buttons: type === "pointerup" ? 0 : 1,
+        pressure: 0.8,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  };
+
+  const startHash = hashLayer(doc.activeLayer);
+
+  dispatch("pointerdown", 20, 20);
+  await delay(520);
+  report(holdPicks === 1, "500 ms hold enters the eyedropper");
+  report(!history.canUndo, "held stroke leaves history unchanged");
+  report(
+    hashLayer(doc.activeLayer) === startHash,
+    "held stroke leaves no mark on the layer",
+  );
+  dispatch("pointerup", 20, 20);
+  report(appliedCount === 1, "held press applies one pick on release");
+
+  // A fast stroke moves past the 6 px threshold and commits normally.
+  dispatch("pointerdown", 10, 10);
+  dispatch("pointermove", 30, 30);
+  dispatch("pointerup", 30, 30);
+  report(history.canUndo, "fast stroke commits a history entry");
+  report(
+    hashLayer(doc.activeLayer) !== startHash,
+    "fast stroke leaves ink",
+  );
+
+  const picksAfterFast = holdPicks;
+  await delay(500);
+  report(
+    holdPicks === picksAfterFast,
+    "fast stroke never converts after the hold delay",
+  );
+  report(history.undo(), "fast stroke undo succeeds");
+  report(!history.canUndo, "fast stroke has exactly one history entry");
+  report(
+    hashLayer(doc.activeLayer) === startHash,
+    "fast stroke undo restores the layer",
+  );
+
+  // A quick tap is shorter than the hold window and must stay a normal dot.
+  dispatch("pointerdown", 40, 40);
+  dispatch("pointerup", 40, 40);
+  report(history.canUndo, "quick dot commits a stroke");
+  report(holdPicks === picksAfterFast, "quick dot never turns into a pick");
+  history.undo();
+
+  input.destroy();
+  doc.dispose();
+  canvas.remove();
+}
+
+function hashLayer(layer: Layer): number {
+  const context = layer.canvas.getContext("2d");
+  if (!context) return 0;
+
+  const data = context.getImageData(
+    0,
+    0,
+    layer.canvas.width,
+    layer.canvas.height,
+  ).data;
+  let hash = 2166136261;
+
+  for (let index = 0; index < data.length; index++) {
+    hash = Math.imul(hash ^ data[index], 16777619);
+  }
+  return hash >>> 0;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 }
 
 function checkSample(

@@ -284,6 +284,51 @@ export class BrushEngine {
     this.onChange();
   }
 
+  /**
+   * Drops an in-progress stroke without pushing history or notifying the
+   * document. Normal strokes only exist in the stroke buffers; direct tools are
+   * restored from the full-layer backup taken at pointerdown.
+   */
+  cancel(): boolean {
+    if (!this.active) return false;
+
+    const layer = this.document.activeLayer;
+
+    if (this.directTool !== null) {
+      const layerContext = layer.canvas.getContext("2d");
+      const backup = this.layerBackupCanvas;
+      if (layerContext && backup) {
+        layerContext.save();
+        layerContext.setTransform(1, 0, 0, 1, 0, 0);
+        layerContext.globalAlpha = 1;
+        layerContext.globalCompositeOperation = "source-over";
+        layerContext.clearRect(0, 0, this.document.width, this.document.height);
+        layerContext.drawImage(backup, 0, 0);
+        layerContext.restore();
+      }
+      markLayerDirty(layer);
+    } else {
+      this.clearStrokeBuffers(this.strokeRect());
+      // The renderer's composite cache already contains this preview. Bumping
+      // the layer version invalidates it without a document change event.
+      markLayerDirty(layer);
+    }
+
+    this.active = false;
+    this.directTool = null;
+    this.lastStrokeRect = null;
+    this.grainActive = false;
+    this.batchDirtyValid = false;
+    this.dirtyValid = false;
+    this.carriedReady = false;
+    this.document.strokeActive = false;
+    this.document.strokeGrained = false;
+    this.document.strokeClipped = false;
+    this.document.strokeOpacity = 1;
+    this.document.strokeErases = false;
+    return true;
+  }
+
   private composite(): boolean {
     const layer = this.document.activeLayer;
     const layerContext = layer.canvas.getContext("2d");

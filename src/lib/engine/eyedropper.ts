@@ -254,11 +254,28 @@ export class Eyedropper {
     context.textAlign = "center";
     context.textBaseline = "middle";
     const textWidth = context.measureText(label).width;
-    const labelY = Math.min(y + radius + 15, viewHeight - 10);
+    const labelWidth = textWidth + 14;
+    const labelHeight = 18;
+
+    // Keep the label outside the circle, and on screen when resize or rotation
+    // changes the viewport.
+    let labelY = y + radius + 5 + labelHeight / 2;
+    if (labelY + labelHeight / 2 > viewHeight - 2) {
+      labelY = y - radius - 5 - labelHeight / 2;
+    }
+    labelY = clamp(labelY, labelHeight / 2 + 2, viewHeight - labelHeight / 2 - 2);
+
+    const labelLeft = clamp(
+      x - labelWidth / 2,
+      2,
+      Math.max(2, viewWidth - labelWidth - 2),
+    );
+    const labelCenterX = labelLeft + labelWidth / 2;
+
     context.fillStyle = "rgba(10, 10, 10, 0.8)";
-    context.fillRect(x - textWidth / 2 - 7, labelY - 9, textWidth + 14, 18);
+    context.fillRect(labelLeft, labelY - labelHeight / 2, labelWidth, labelHeight);
     context.fillStyle = "#f2f2f2";
-    context.fillText(label, x, labelY);
+    context.fillText(label, labelCenterX, labelY);
 
     context.restore();
   }

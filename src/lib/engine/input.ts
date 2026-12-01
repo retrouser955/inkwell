@@ -36,6 +36,9 @@ const TAP_MAX_DURATION = 250;
 const TAP_MAX_MOVEMENT = 10;
 const TAP_MAX_MOVEMENT_SQUARED = TAP_MAX_MOVEMENT * TAP_MAX_MOVEMENT;
 const GESTURE_MAX_ANGLE = 0.1;
+const HOLD_TO_PICK_MS = 450;
+const HOLD_TO_PICK_MOVE = 6;
+const HOLD_TO_PICK_MOVE_SQUARED = HOLD_TO_PICK_MOVE * HOLD_TO_PICK_MOVE;
 
 export class ViewportInput {
   private readonly canvas: HTMLCanvasElement;
@@ -73,6 +76,12 @@ export class ViewportInput {
   eyedropperActive = false;
   /** Page-owned sampler and overlay callbacks for the eyedropper. */
   eyedropper: EyedropperInputHandler | null = null;
+  /** Press-and-hold picking, synced from the eyedropper options. */
+  holdToPick = true;
+  /** Pen barrel button picking, synced from the eyedropper options. */
+  barrelButtonPicks = false;
+  /** Switches the active tool to the eyedropper for a hold/barrel press. */
+  onHoldToPick: (() => void) | null = null;
 
   /** Rope visual state, read by the UI overlay while a rope stroke is active. */
   ropeActive = false;
@@ -88,6 +97,12 @@ export class ViewportInput {
   private eyedropperFrame = 0;
   private pendingEyedropperScreenX = 0;
   private pendingEyedropperScreenY = 0;
+  private holdTimer: ReturnType<typeof setTimeout> | null = null;
+  private holdEligible = false;
+  private holdDownScreenX = 0;
+  private holdDownScreenY = 0;
+  private holdScreenX = 0;
+  private holdScreenY = 0;
   private spaceDown = false;
   private panPointerId: number | null = null;
   private lastPanScreenX = 0;
@@ -145,6 +160,7 @@ export class ViewportInput {
   }
 
   destroy(): void {
+    this.clearHoldTimer();
     this.endStroke();
     this.cancelSelect();
     this.cancelTransformPointer();
@@ -172,6 +188,36 @@ export class ViewportInput {
 
   private readonly onPointerDown = (event: PointerEvent) => {
     this.updateCursor(event);
+
+    if (
+      event.pointerType === "pen" &&
+      this.barrelButtonPicks &&
+      (event.button === 2 || (event.buttons & 2) !== 0)
+    ) {
+      event.preventDefault();
+      this.activePenPointers.add(event.pointerId);
+      this.cancelTouchPointers();
+
+      if (this.transformTool.isActive || this.transformPointerId !== null) {
+        return;
+      }
+      if (this.selectPointerId !== null || this.panPointerId !== null) {
+        return;
+      }
+
+      if (this.spaceDown) {
+        this.beginPan(event);
+        return;
+      }
+
+      if (this.eyedropperPointerId !== null) return;
+      this.convertToEyedropper(
+        event.pointerId,
+        event.offsetX,
+        event.offsetY,
+      );
+      return;
+    }
 
     if (
       this.transformTool.isActive &&
@@ -302,6 +348,21 @@ export class ViewportInput {
     }
 
     if (event.pointerId === this.strokePointerId) {
+      if (
+        this.barrelButtonPicks &&
+        event.pointerType === "pen" &&
+        (event.buttons & 2) !== 0
+      ) {
+        this.convertToEyedropper(
+          event.pointerId,
+          event.offsetX,
+          event.offsetY,
+        );
+        event.preventDefault();
+        return;
+      }
+
+      this.updateHoldPosition(event);
       this.extendStroke(event);
       event.preventDefault();
       return;
@@ -542,6 +603,7 @@ export class ViewportInput {
 
   private readonly onWindowBlur = () => {
     this.spaceDown = false;
+    this.clearHoldTimer();
     this.onCursor(0, 0, false);
 
     if (this.strokePointerId !== null) {
@@ -679,6 +741,98 @@ export class ViewportInput {
     this.eyedropper?.cancel();
   }
 
+  private armHoldToPick(event: PointerEvent): void {
+    this.clearHoldTimer();
+
+    this.holdDownScreenX = event.offsetX;
+    this.holdDownScreenY = event.offsetY;
+    this.holdScreenX = event.offsetX;
+    this.holdScreenY = event.offsetY;
+
+    if (!this.holdToPick) return;
+    if (this.brush.mode === "eraser") return;
+    if (this.brush.preset.blend === "erase") return;
+
+    this.holdEligible = true;
+    this.holdTimer = setTimeout(this.onHoldToPickTimer, HOLD_TO_PICK_MS);
+  }
+
+  private updateHoldPosition(event: PointerEvent): void {
+    this.holdScreenX = event.offsetX;
+    this.holdScreenY = event.offsetY;
+    if (this.holdTimer === null) return;
+
+    const deltaX = event.offsetX - this.holdDownScreenX;
+    const deltaY = event.offsetY - this.holdDownScreenY;
+    if (deltaX * deltaX + deltaY * deltaY >= HOLD_TO_PICK_MOVE_SQUARED) {
+      this.clearHoldTimer();
+    }
+  }
+
+  private readonly onHoldToPickTimer = () => {
+    this.holdTimer = null;
+
+    const pointerId = this.strokePointerId;
+    if (!this.holdEligible || pointerId === null) return;
+
+    const deltaX = this.holdScreenX - this.holdDownScreenX;
+    const deltaY = this.holdScreenY - this.holdDownScreenY;
+    if (deltaX * deltaX + deltaY * deltaY >= HOLD_TO_PICK_MOVE_SQUARED) {
+      this.holdEligible = false;
+      return;
+    }
+
+    this.convertToEyedropper(pointerId, this.holdScreenX, this.holdScreenY);
+  };
+
+  private clearHoldTimer(): void {
+    if (this.holdTimer !== null) {
+      clearTimeout(this.holdTimer);
+      this.holdTimer = null;
+    }
+    this.holdEligible = false;
+  }
+
+  /**
+   * Cancels the in-progress stroke (if the given pointer owns it) and keeps the
+   * pointer down as an eyedropper pick. The page switches the tool so the UI
+   * follows along.
+   */
+  private convertToEyedropper(
+    pointerId: number,
+    screenX: number,
+    screenY: number,
+  ): void {
+    this.clearHoldTimer();
+
+    if (this.strokePointerId === pointerId) {
+      this.strokePointerId = null;
+      this.ropeActive = false;
+      this.onRope();
+      this.brush.cancel();
+      this.onChange();
+    }
+
+    this.eyedropperPointerId = pointerId;
+    this.setPointerCapture(pointerId);
+    this.onHoldToPick?.();
+    this.emitEyedropperSample(screenX, screenY);
+    this.vibratePick();
+  }
+
+  private vibratePick(): void {
+    try {
+      if (
+        typeof navigator !== "undefined" &&
+        typeof navigator.vibrate === "function"
+      ) {
+        navigator.vibrate(10);
+      }
+    } catch {
+      // Vibration is optional and may be unavailable or blocked.
+    }
+  }
+
   private beginStroke(event: PointerEvent): void {
     this.endStroke();
 
@@ -716,6 +870,7 @@ export class ViewportInput {
 
     this.strokePointerId = event.pointerId;
     this.setPointerCapture(event.pointerId);
+    this.armHoldToPick(event);
   }
 
   private extendStroke(event: PointerEvent, lift = false): void {
@@ -783,6 +938,8 @@ export class ViewportInput {
   }
 
   private endStroke(): void {
+    this.clearHoldTimer();
+
     const pointerId = this.strokePointerId;
     if (pointerId === null) return;
 

@@ -363,6 +363,34 @@
               Current layer
             </button>
           </div>
+
+          <span class="option-title">Gestures</span>
+          <button
+            type="button"
+            class="option-toggle"
+            class:active={tools.holdToPick}
+            aria-pressed={tools.holdToPick}
+            onclick={() => tools.setHoldToPick(!tools.holdToPick)}
+          >
+            <span>Hold to pick color</span>
+            <span class="toggle-state">
+              {tools.holdToPick ? "On" : "Off"}
+            </span>
+          </button>
+          <button
+            type="button"
+            class="option-toggle"
+            class:active={tools.barrelButtonPicks}
+            aria-pressed={tools.barrelButtonPicks}
+            onclick={() => {
+              tools.setBarrelButtonPicks(!tools.barrelButtonPicks);
+            }}
+          >
+            <span>Barrel button picks color</span>
+            <span class="toggle-state">
+              {tools.barrelButtonPicks ? "On" : "Off"}
+            </span>
+          </button>
         </div>
       {/if}
     </div>
@@ -730,7 +758,8 @@
     z-index: 4;
     display: grid;
     gap: 8px;
-    width: 196px;
+    width: 220px;
+    max-width: calc(100vw - 16px);
     box-sizing: border-box;
     padding: 10px;
     border: 1px solid rgba(255, 255, 255, 0.12);
@@ -782,6 +811,46 @@
     color: #ffffff;
   }
 
+  .option-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    min-height: 32px;
+    padding: 0 8px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 7px;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.72);
+    font-size: 11px;
+    text-align: left;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .option-toggle:hover {
+    background-color: rgba(255, 255, 255, 0.08);
+  }
+
+  .option-toggle.active {
+    border-color: rgba(255, 255, 255, 0.34);
+    background-color: rgba(255, 255, 255, 0.16);
+    color: #ffffff;
+  }
+
+  .toggle-state {
+    flex: 0 0 auto;
+    color: rgba(255, 255, 255, 0.55);
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+  }
+
+  .option-toggle.active .toggle-state {
+    color: rgba(160, 210, 255, 0.95);
+  }
+
   .stab-anchor {
     position: relative;
   }
@@ -827,6 +896,7 @@
     top: calc(100% + 8px);
     right: 0;
     width: 300px;
+    max-width: calc(100vw - 16px);
     max-height: calc(100vh - 72px);
     box-sizing: border-box;
     padding: 12px;
