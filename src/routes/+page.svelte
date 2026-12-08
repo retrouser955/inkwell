@@ -6,7 +6,7 @@
   import { Eyedropper } from "$lib/engine/eyedropper";
   import type { SampledColor } from "$lib/engine/eyedropper";
   import { exportJpg, exportPng } from "$lib/engine/export";
-  import { decodeImageFile } from "$lib/engine/importImage";
+  import { decodeImageFile } from "$lib/engine/imageDecode";
   import type { ImageBackground } from "$lib/engine/export";
   import { History } from "$lib/engine/history";
   import { ViewportInput } from "$lib/engine/input";
@@ -18,6 +18,8 @@
   import { Viewport } from "$lib/engine/viewport";
   import { tools } from "$lib/state/tools.svelte";
   import { color, recentColors } from "$lib/state/color.svelte";
+  import { importChoice } from "$lib/state/importChoice.svelte";
+  import type { ImportTarget } from "$lib/state/importChoice.svelte";
   import { layers } from "$lib/state/layers.svelte";
   import { project } from "$lib/state/project.svelte";
   import { pickProjectFile, saveExportFile } from "$lib/storage/exports";
@@ -25,6 +27,7 @@
   import type { ProjectMeta } from "$lib/storage/projects";
   import BrushCursor from "$lib/ui/BrushCursor.svelte";
   import Gallery from "$lib/ui/Gallery.svelte";
+  import ImportChooser from "$lib/ui/ImportChooser.svelte";
   import Logo from "$lib/ui/Logo.svelte";
   import SelectionBar from "$lib/ui/SelectionBar.svelte";
   import Toast from "$lib/ui/Toast.svelte";
@@ -44,6 +47,8 @@
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let galleryOpen = $state(true);
   let altEyedropperActive = false;
+  let pendingImportFiles = $state<File[]>([]);
+  let importChooserOpen = $state(false);
 
   /** Reused loupe state for the overlay; never allocated per pointer move. */
   const loupeState = {
@@ -667,6 +672,47 @@
     transfer.dropEffect = "copy";
   };
 
+  /** Sends files to the remembered destination, or asks where they should go. */
+  const requestImport = (files: File[]): void => {
+    if (files.length === 0) return;
+
+    const remembered = importChoice.remembered;
+    if (remembered !== null) {
+      routeImport(files, remembered);
+      return;
+    }
+
+    pendingImportFiles = files;
+    importChooserOpen = true;
+  };
+
+  const routeImport = (files: File[], target: ImportTarget): void => {
+    if (target === "layer") {
+      void importImages(files);
+      return;
+    }
+
+    // Reference windows land in the next prompt; keep the flow in place.
+    showToast("Reference view coming next");
+  };
+
+  const chooseImportTarget = (
+    target: ImportTarget,
+    remember: boolean,
+  ): void => {
+    if (remember) importChoice.remember(target);
+
+    const files = pendingImportFiles;
+    pendingImportFiles = [];
+    importChooserOpen = false;
+    routeImport(files, target);
+  };
+
+  const cancelImportChoice = (): void => {
+    pendingImportFiles = [];
+    importChooserOpen = false;
+  };
+
   const handleDrop = (event: DragEvent): void => {
     if (!dragDropEnabled || galleryOpen) return;
     const transfer = event.dataTransfer;
@@ -674,7 +720,7 @@
     event.preventDefault();
 
     const files = Array.from(transfer.files).filter(isSupportedImageFile);
-    if (files.length > 0) void importImages(files);
+    if (files.length > 0) requestImport(files);
   };
 
   const startTransform = () => {
@@ -1085,6 +1131,7 @@
       onUndo={undo}
       onRedo={redo}
       onNotice={showToast}
+      onRequestImport={requestImport}
       onImportImages={importImages}
       onOpenGallery={() => {
         galleryOpen = true;
@@ -1122,6 +1169,13 @@
       visible={cursor.visible}
     />
     <Toast message={toastMessage} />
+    {#if importChooserOpen}
+      <ImportChooser
+        fileCount={pendingImportFiles.length}
+        onChoose={chooseImportTarget}
+        onCancel={cancelImportChoice}
+      />
+    {/if}
     {#if galleryOpen}
       <Gallery
         onClose={() => {

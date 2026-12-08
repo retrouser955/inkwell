@@ -17,6 +17,8 @@
     onUndo: () => void;
     onRedo: () => void;
     onNotice: (message: string) => void;
+    onRequestImport: (files: File[]) => void;
+    /** Layers panel import: always goes straight to layers, no chooser. */
     onImportImages: (files: File[]) => void;
     onOpenGallery?: () => void;
     onSelectEyedropper: () => void;
@@ -31,6 +33,7 @@
     onUndo,
     onRedo,
     onNotice,
+    onRequestImport,
     onImportImages,
     onOpenGallery = () => {},
     onSelectEyedropper,
@@ -64,6 +67,7 @@
   let stabilizationOpen = $state(false);
   let eyedropperOpen = $state(false);
   let barElement = $state<HTMLElement | null>(null);
+  let importInput = $state<HTMLInputElement | null>(null);
   let stabAnchorElement = $state<HTMLDivElement | null>(null);
   let eyedropperAnchorElement = $state<HTMLDivElement | null>(null);
 
@@ -110,6 +114,17 @@
 
   function flipCanvas(axis: "h" | "v"): void {
     if (layers.flipDocument(axis)) onNotice("Canvas flipped");
+  }
+
+  function handleImportInput(event: Event): void {
+    const input = event.currentTarget;
+    if (!(input instanceof HTMLInputElement)) return;
+
+    const files = input.files ? Array.from(input.files) : [];
+    // Reset first so choosing the same file again still fires `change`.
+    input.value = "";
+
+    if (files.length > 0) onRequestImport(files);
   }
 
   function activateSelect(): void {
@@ -428,6 +443,38 @@
 
   <button
     type="button"
+    class="icon-button"
+    aria-label="Import image"
+    title="Import image"
+    onclick={() => {
+      brushOpen = false;
+      colorOpen = false;
+      layersOpen = false;
+      stabilizationOpen = false;
+      eyedropperOpen = false;
+      importInput?.click();
+    }}
+  >
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="3.5" y="5" width="17" height="14" rx="2.5"></rect>
+      <circle cx="8.5" cy="9.5" r="1.4"></circle>
+      <path d="M5 16.5l4.5-4.5 3.5 3.5 2.5-2.5 3.5 3.5"></path>
+    </svg>
+  </button>
+
+  <input
+    class="file-input"
+    type="file"
+    accept="image/png,image/jpeg,image/webp"
+    multiple
+    bind:this={importInput}
+    onchange={handleImportInput}
+    aria-hidden="true"
+    tabindex="-1"
+  />
+
+  <button
+    type="button"
     class="text-button"
     title="Project gallery"
     onclick={onOpenGallery}
@@ -628,6 +675,10 @@
 
   .save-status.error {
     color: #ff8a80;
+  }
+
+  .file-input {
+    display: none;
   }
 
   .text-button {

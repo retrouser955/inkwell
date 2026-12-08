@@ -1,6 +1,7 @@
 import { Document } from "$lib/engine/document";
 import { History } from "$lib/engine/history";
-import { decodeImageFile, fitPlacement } from "$lib/engine/importImage";
+import { decodeImageFile } from "$lib/engine/imageDecode";
+import { fitPlacement } from "$lib/engine/importImage";
 import type { Layer } from "$lib/engine/layer";
 
 const PREFIX = "[import self-test]";

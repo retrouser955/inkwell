@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { BlendMode } from "$lib/engine/layer";
+  import { importChoice } from "$lib/state/importChoice.svelte";
   import { layers, type LayerInfo } from "$lib/state/layers.svelte";
   import { tools } from "$lib/state/tools.svelte";
 
@@ -144,6 +145,12 @@
   function toggleHeaderMenu(): void {
     menuLayerId = null;
     headerMenuOpen = !headerMenuOpen;
+  }
+
+  function resetImportChoice(): void {
+    importChoice.reset();
+    headerMenuOpen = false;
+    onNotice("Import chooser restored");
   }
 
   function selectLayer(id: string): void {
@@ -478,6 +485,18 @@
       >
         <span>Adjust after import</span>
         <span class="check">{tools.adjustAfterImport ? "✓" : ""}</span>
+      </button>
+      <button
+        type="button"
+        class="menu-item"
+        role="menuitem"
+        disabled={importChoice.remembered === null}
+        title={importChoice.remembered === null
+          ? "Imports already ask where to go"
+          : `Remembered: ${importChoice.remembered === "layer" ? "As layer(s)" : "As reference"}`}
+        onclick={resetImportChoice}
+      >
+        Reset import choice
       </button>
     </div>
   {/if}

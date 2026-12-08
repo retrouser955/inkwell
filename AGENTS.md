@@ -150,3 +150,18 @@ Vector tools, text, animation, cloud, accounts, mobile.
 - Throttle eyedropper sampling to one per animation frame.
 - Eyedropper never changes pixels or history. Picking does not add to undo.
 - Recent colors are recorded on stroke commit, not on every color change.
+
+## Reference view rules
+- Reference windows are DOM overlays (src/lib/ui/ReferenceWindow.svelte), never
+  drawn into the document, history, layers or exports.
+- Reference state lives in src/lib/state/references.svelte.ts. Max 4 windows.
+- Decode with createImageBitmap, cap at 4096 px per side, close bitmaps on
+  window close. Keep the original Blob only for persistence.
+- Windows must not intercept pointer events outside their own box. Header and
+  resize handle hit areas are at least 44px.
+- All drag, resize, pan and zoom interactions use Pointer Events with capture
+  and work with pen, mouse and touch.
+- Reference files are stored in the project folder (references/<id>.<ext> plus
+  references.json). Never modify the .inkwell zip format for them.
+- Reference windows are clamped inside the app window and re-clamped on resize
+  or rotation.

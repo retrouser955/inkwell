@@ -49,6 +49,10 @@ Android tablets.
 - A persisted "Adjust after import" toggle in the layers panel header menu
   (default on) starts a floating transform on single-file imports. Multi-file
   selections skip the transform.
+- One import flow for the top-bar "Import image" button, image drag-and-drop,
+  and the layers panel: a chooser sheet offers "As layer(s)", "As reference",
+  and "Cancel" plus a persisted "Remember my choice" toggle. "As reference"
+  reports "Reference view coming next" until reference windows land.
 - A dev-only import self-test that round-trips a transparent PNG, a 3000 px
   photo, and an invalid file through import, undo, and redo.
 - An in-memory `.inkwell` project format: validated manifest, cached PNG layer
@@ -886,12 +890,14 @@ I had leftover opencode go credits so this was a project I created as an experim
   `static/favicon.png` are the same mark for the web favicon.
 - The Rust setup hook applies the bundled default icon to every window, so dev
   builds show it in the title bar and taskbar as well as packaged builds.
-- Image import decoding lives in `src/lib/engine/importImage.ts`. Files over
+- Image import decoding lives in `src/lib/engine/imageDecode.ts`. Files over
   50 MB are rejected before decoding; images over 8192 px on a side or 33
   million pixels are decoded a second time with `createImageBitmap` resize
   options (`resizeQuality: "high"`) so no canvas above the limits is ever
   allocated. A small image keeps `scale = 1` and is drawn with smoothing off so
   its pixels stay exact; a downscaled image uses high-quality smoothing.
+  `importImage.ts` keeps only `fitPlacement`, and layers plus future reference
+  windows decode through the same function.
 - `fitPlacement` centers the placed image and returns `{ x, y, scale }`. Its
   `x`/`y` are rounded from the rounded draw size, so the drawn rectangle, the
   selection rectangle, and the transform frame all line up.
@@ -912,6 +918,22 @@ I had leftover opencode go credits so this was a project I created as an experim
   hidden multi-file input, so the browser treats the picker as a user gesture.
   The input's value is cleared before the async import starts so choosing the
   same file again still fires `change`.
+- The top-bar Import image button (44 px) has its own hidden multi-file input
+  and routes picks through `requestImport`, which shows `ImportChooser` unless a
+  target is remembered. The layers panel Import button still calls
+  `importImages` directly, so it never shows the chooser.
+- The remembered import target is stored under `inkwell.importTarget` as
+  `"layer"` or `"reference"`, restored by `ImportChoiceState` on startup. The
+  chooser's "Remember my choice" toggle only writes when it is on for the chosen
+  action, so one-off imports keep asking. "Reset import choice" in the layers
+  panel header menu clears the saved target and is disabled while nothing is
+  remembered.
+- The chooser is a modal sheet inside the UI layer with a scrim, a file count,
+  Escape to cancel, and 44 px buttons. Its "As reference" path only toasts
+  "Reference view coming next" for now; the sheet is already final so the
+  reference prompt only needs to implement that branch.
+- Drag-and-drop now goes through `requestImport` too, so dropped files follow the
+  same remembered target or show the chooser.
 - The "Adjust after import" toggle is stored under
   `inkwell.adjustAfterImport` as `"1"`/`"0"` (default on) and restored by
   `ToolState` on startup.
