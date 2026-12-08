@@ -1,5 +1,9 @@
 <script lang="ts">
   import {
+    referenceScreenToBitmap,
+    type BitmapPoint,
+  } from "$lib/engine/eyedropper";
+  import {
     REFERENCE_MAX_ZOOM,
     REFERENCE_MIN_ZOOM,
     REFERENCE_TAB_HEIGHT,
@@ -10,9 +14,33 @@
   interface Props {
     reference: Reference;
     onImportToLayer: (reference: Reference) => void;
+    /** True while the eyedropper tool owns input. */
+    eyedropperActive: boolean;
+    onEyedropperHover: (
+      reference: Reference,
+      bitmapX: number,
+      bitmapY: number,
+      screenX: number,
+      screenY: number,
+    ) => void;
+    onEyedropperApply: (
+      reference: Reference,
+      bitmapX: number,
+      bitmapY: number,
+      screenX: number,
+      screenY: number,
+    ) => void;
+    onEyedropperCancel: () => void;
   }
 
-  let { reference, onImportToLayer }: Props = $props();
+  let {
+    reference,
+    onImportToLayer,
+    eyedropperActive,
+    onEyedropperHover,
+    onEyedropperApply,
+    onEyedropperCancel,
+  }: Props = $props();
 
   const TAB_MAX_WIDTH = 220;
   const TAP_DISTANCE = 24;
@@ -347,6 +375,80 @@
   let lastTapX = 0;
   let lastTapY = 0;
 
+  // --- Eyedropper forwarding. ---------------------------------------------
+  const samplePoint: BitmapPoint = { x: 0, y: 0 };
+  let eyedropperPointerId: number | null = null;
+
+  function isSamplePointer(event: PointerEvent): boolean {
+    return event.pointerType === "pen" || event.pointerType === "mouse";
+  }
+
+  function toBitmapPoint(event: PointerEvent): BitmapPoint {
+    const content = contentElement;
+    if (!content) {
+      samplePoint.x = 0;
+      samplePoint.y = 0;
+      return samplePoint;
+    }
+
+    const rect = content.getBoundingClientRect();
+    return referenceScreenToBitmap(
+      event.clientX - rect.left,
+      event.clientY - rect.top,
+      rect.width,
+      rect.height,
+      reference.bitmap.width,
+      reference.bitmap.height,
+      reference.viewZoom,
+      reference.viewPanX,
+      reference.viewPanY,
+      reference.flipX,
+      samplePoint,
+    );
+  }
+
+  function emitEyedropperHover(event: PointerEvent): void {
+    const point = toBitmapPoint(event);
+    onEyedropperHover(
+      reference,
+      point.x,
+      point.y,
+      event.clientX,
+      event.clientY,
+    );
+  }
+
+  function emitEyedropperApply(event: PointerEvent): void {
+    const point = toBitmapPoint(event);
+    onEyedropperApply(
+      reference,
+      point.x,
+      point.y,
+      event.clientX,
+      event.clientY,
+    );
+  }
+
+  function onContentLeave(): void {
+    if (!eyedropperActive) return;
+    if (eyedropperPointerId !== null) return;
+    onEyedropperCancel();
+  }
+
+  $effect(() => {
+    // Leaving the eyedropper must clear a hover loupe.
+    if (eyedropperActive) return;
+    eyedropperPointerId = null;
+    onEyedropperCancel();
+  });
+
+  $effect(() => {
+    return () => {
+      // Hiding or closing the window while hovering must clear the loupe.
+      onEyedropperCancel();
+    };
+  });
+
   function startPan(event: PointerEvent): void {
     if (isMenuTarget(event.target)) return;
     if (event.pointerType === "mouse" && event.button !== 0) return;
@@ -354,6 +456,16 @@
 
     const content = contentElement;
     if (!content) return;
+
+    if (eyedropperActive && isSamplePointer(event)) {
+      // Sample the reference instead of panning while the eyedropper is on.
+      event.preventDefault();
+      content.setPointerCapture(event.pointerId);
+      menuOpen = false;
+      eyedropperPointerId = event.pointerId;
+      emitEyedropperHover(event);
+      return;
+    }
 
     event.preventDefault();
     content.setPointerCapture(event.pointerId);
@@ -424,6 +536,16 @@
   }
 
   function movePan(event: PointerEvent): void {
+    if (eyedropperActive && isSamplePointer(event)) {
+      if (event.pointerId === eyedropperPointerId) {
+        event.preventDefault();
+        emitEyedropperHover(event);
+      } else if (event.buttons === 0 && eyedropperPointerId === null) {
+        emitEyedropperHover(event);
+      }
+      return;
+    }
+
     if (event.pointerType === "touch" && touchPoints.has(event.pointerId)) {
       touchPoints.set(event.pointerId, {
         x: event.clientX,
@@ -451,6 +573,17 @@
 
   function endPan(event: PointerEvent): void {
     const content = event.currentTarget;
+
+    if (event.pointerId === eyedropperPointerId) {
+      eyedropperPointerId = null;
+      if (event.type === "pointerup") {
+        emitEyedropperApply(event);
+      } else {
+        onEyedropperCancel();
+      }
+      releasePointer(content, event.pointerId);
+      return;
+    }
 
     if (event.pointerType === "touch") {
       touchPoints.delete(event.pointerId);
@@ -489,6 +622,13 @@
   }
 
   function cancelPan(event: PointerEvent): void {
+    if (event.pointerId === eyedropperPointerId) {
+      eyedropperPointerId = null;
+      onEyedropperCancel();
+      releasePointer(event.currentTarget, event.pointerId);
+      return;
+    }
+
     touchPoints.delete(event.pointerId);
     if (panPointerId === event.pointerId) panPointerId = null;
     if (touchPoints.size < 2) pinchActive = false;
@@ -616,11 +756,13 @@
 
     <div
       class="content"
+      class:eyedropper={eyedropperActive}
       bind:this={contentElement}
       onpointerdown={startPan}
       onpointermove={movePan}
       onpointerup={endPan}
       onpointercancel={cancelPan}
+      onpointerleave={onContentLeave}
       ondblclick={onDoubleClick}
       role="group"
       aria-label={`${reference.name} image`}
@@ -835,6 +977,10 @@
 
   .content:active {
     cursor: grabbing;
+  }
+
+  .content.eyedropper {
+    cursor: crosshair;
   }
 
   .reference-canvas {

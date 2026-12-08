@@ -14,6 +14,7 @@ import {
 import type { Document } from "$lib/engine/document";
 import { loadFromBytes } from "$lib/engine/project/deserialize";
 import { makeThumbnail, saveToBytes } from "$lib/engine/project/serialize";
+import { REFERENCES_DIR } from "$lib/engine/references/format";
 
 export const PROJECTS_DIR = "projects";
 export const PROJECT_FILE = "project.inkwell";
@@ -57,7 +58,7 @@ function projectsRoot(): Promise<string> {
   return rootPromise;
 }
 
-async function projectDirectory(id: string): Promise<string> {
+export async function projectDirectory(id: string): Promise<string> {
   assertProjectId(id);
   return join(await projectsRoot(), id);
 }
@@ -280,9 +281,33 @@ export async function duplicateProject(id: string): Promise<ProjectMeta> {
       JSON.stringify(copy),
     );
 
+    await copyReferencesFolder(sourceDir, destinationDir);
+
     return copy;
   } catch (error) {
     throw new Error(`Could not duplicate the project: ${messageOf(error)}`);
+  }
+}
+
+/**
+ * Copies the references folder into a duplicated project. A project without
+ * references simply has no folder to copy.
+ */
+async function copyReferencesFolder(
+  sourceDir: string,
+  destinationDir: string,
+): Promise<void> {
+  const source = await join(sourceDir, REFERENCES_DIR);
+  if (!(await exists(source))) return;
+
+  const destination = await join(destinationDir, REFERENCES_DIR);
+  await mkdir(destination, { recursive: true });
+
+  const entries = await readDir(source);
+  for (const entry of entries) {
+    if (entry.isDirectory) continue;
+    const bytes = await readFile(await join(source, entry.name));
+    await writeBytesAtomic(await join(destination, entry.name), bytes);
   }
 }
 
@@ -322,7 +347,7 @@ function parseMeta(value: unknown): ProjectMeta {
   return { id, name, createdAt, modifiedAt, width, height };
 }
 
-async function writeBytesAtomic(
+export async function writeBytesAtomic(
   destination: string,
   bytes: Uint8Array,
 ): Promise<void> {
@@ -331,7 +356,7 @@ async function writeBytesAtomic(
   await replaceFile(temporary, destination);
 }
 
-async function writeTextAtomic(
+export async function writeTextAtomic(
   destination: string,
   text: string,
 ): Promise<void> {

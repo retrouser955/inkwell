@@ -21,6 +21,8 @@
     onRequestImport: (files: File[]) => void;
     /** Layers panel import: always goes straight to layers, no chooser. */
     onImportImages: (files: File[]) => void;
+    /** Top-bar "Reference" button: adds picked files as reference windows. */
+    onAddReferences: (files: File[]) => void;
     onToggleReferences: () => void;
     onOpenGallery?: () => void;
     onSelectEyedropper: () => void;
@@ -37,6 +39,7 @@
     onNotice,
     onRequestImport,
     onImportImages,
+    onAddReferences,
     onToggleReferences,
     onOpenGallery = () => {},
     onSelectEyedropper,
@@ -71,6 +74,7 @@
   let eyedropperOpen = $state(false);
   let barElement = $state<HTMLElement | null>(null);
   let importInput = $state<HTMLInputElement | null>(null);
+  let referenceInput = $state<HTMLInputElement | null>(null);
   let stabAnchorElement = $state<HTMLDivElement | null>(null);
   let eyedropperAnchorElement = $state<HTMLDivElement | null>(null);
 
@@ -128,6 +132,25 @@
     input.value = "";
 
     if (files.length > 0) onRequestImport(files);
+  }
+
+  function handleReferenceInput(event: Event): void {
+    const input = event.currentTarget;
+    if (!(input instanceof HTMLInputElement)) return;
+
+    const files = input.files ? Array.from(input.files) : [];
+    // Reset first so choosing the same file again still fires `change`.
+    input.value = "";
+
+    if (files.length > 0) onAddReferences(files);
+  }
+
+  function closePanels(): void {
+    brushOpen = false;
+    colorOpen = false;
+    layersOpen = false;
+    stabilizationOpen = false;
+    eyedropperOpen = false;
   }
 
   function activateSelect(): void {
@@ -476,36 +499,47 @@
     tabindex="-1"
   />
 
-  {#if references.items.length > 0}
+  <input
+    class="file-input"
+    type="file"
+    accept="image/png,image/jpeg,image/webp"
+    multiple
+    bind:this={referenceInput}
+    onchange={handleReferenceInput}
+    aria-hidden="true"
+    tabindex="-1"
+  />
+
+  <button
+    type="button"
+    class="text-button"
+    class:active={references.count > 0 && !references.hidden}
+    title={references.canAdd
+      ? "Add a reference image"
+      : "Reference limit reached (4)"}
+    disabled={!references.canAdd}
+    onclick={() => {
+      closePanels();
+      referenceInput?.click();
+    }}
+  >
+    Reference
+  </button>
+
+  {#if references.count > 0}
     <button
       type="button"
-      class="icon-button"
-      class:active={references.hidden}
-      aria-label={references.hidden ? "Show references" : "Hide references"}
+      class="text-button"
+      class:active={!references.hidden}
       title={references.hidden
         ? "Show references (Shift+Tab)"
         : "Hide references (Shift+Tab)"}
       onclick={() => {
-        brushOpen = false;
-        colorOpen = false;
-        layersOpen = false;
-        stabilizationOpen = false;
-        eyedropperOpen = false;
+        closePanels();
         onToggleReferences();
       }}
     >
-      {#if references.hidden}
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"></path>
-          <circle cx="12" cy="12" r="2.5"></circle>
-        </svg>
-      {:else}
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"></path>
-          <circle cx="12" cy="12" r="2.5"></circle>
-          <path d="M4 4l16 16"></path>
-        </svg>
-      {/if}
+      {references.hidden ? "Show all" : "Hide all"}
     </button>
   {/if}
 

@@ -24,7 +24,7 @@ interface BitmapLimits {
  * owns the bitmap and must close it.
  */
 async function readImageBitmap(
-  file: File,
+  file: Blob,
   limits: BitmapLimits,
 ): Promise<ImageBitmap> {
   if (file.size > MAX_FILE_BYTES) {
@@ -95,11 +95,11 @@ export async function decodeImageFile(file: File): Promise<OffscreenCanvas> {
 }
 
 /**
- * Decodes an image file for a reference window, capped at 4096 px per side.
+ * Decodes an image blob for a reference window, capped at 4096 px per side.
  * Returns the bitmap itself; the caller owns it and must close it when the
  * reference is removed.
  */
-export async function decodeImageBitmap(file: File): Promise<ImageBitmap> {
+export async function decodeImageBitmap(file: Blob): Promise<ImageBitmap> {
   return readImageBitmap(file, {
     maxSide: REFERENCE_MAX_SIDE,
     maxPixels: REFERENCE_MAX_PIXELS,

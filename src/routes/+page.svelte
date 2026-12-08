@@ -26,7 +26,9 @@
   import type { Reference } from "$lib/state/references.svelte";
   import { pickProjectFile, saveExportFile } from "$lib/storage/exports";
   import { loadProject, saveProject } from "$lib/storage/projects";
+  import { loadReferences, saveReferences } from "$lib/storage/references";
   import type { ProjectMeta } from "$lib/storage/projects";
+  import type { ReferenceFileEntry } from "$lib/engine/references/format";
   import BrushCursor from "$lib/ui/BrushCursor.svelte";
   import Gallery from "$lib/ui/Gallery.svelte";
   import ImportChooser from "$lib/ui/ImportChooser.svelte";
@@ -382,6 +384,60 @@
     };
   };
 
+  const REFERENCE_SAVE_DELAY_MS = 1000;
+
+  let referenceSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  let savedReferenceRevision = 0;
+  let referenceSaveChain: Promise<void> = Promise.resolve();
+
+  /** Serializes reference writes so two saves never overlap. */
+  const writeReferences = (projectId: string): Promise<void> => {
+    const items = references.toSaveItems();
+
+    referenceSaveChain = referenceSaveChain
+      .catch(() => {
+        // A failed write must not block later ones.
+      })
+      .then(async () => {
+        try {
+          await saveReferences(projectId, items);
+        } catch (error) {
+          console.warn("[references] Could not save references:", error);
+        }
+      });
+
+    return referenceSaveChain;
+  };
+
+  const cancelReferenceSaveTimer = (): void => {
+    if (referenceSaveTimer === null) return;
+    clearTimeout(referenceSaveTimer);
+    referenceSaveTimer = null;
+  };
+
+  /**
+   * Writes pending reference changes immediately, used before a project switch
+   * and when the window is hidden. Setting the revision first stops the clear
+   * that follows a switch from scheduling an empty save.
+   */
+  const flushReferenceSave = async (projectId: string): Promise<void> => {
+    cancelReferenceSaveTimer();
+    savedReferenceRevision = references.revision;
+    if (projectId === "") return;
+    await writeReferences(projectId);
+  };
+
+  const readProjectReferences = async (
+    id: string,
+  ): Promise<ReferenceFileEntry[]> => {
+    try {
+      return await loadReferences(id);
+    } catch (error) {
+      console.warn("[references] Could not load references:", error);
+      return [];
+    }
+  };
+
   const openGalleryProject = async (id: string): Promise<void> => {
     const saved = await project.flush();
     if (!saved) {
@@ -389,12 +445,15 @@
         project.error || "Could not save the current project.",
       );
     }
+    await flushReferenceSave(project.currentId);
 
     const canvas = canvasElement;
     if (!canvas) throw new Error("The canvas is not ready.");
 
     const loaded = await loadProject(id);
+    const savedReferences = await readProjectReferences(id);
     mountWorkspace(canvas, loaded.doc, loaded.meta);
+    await references.restore(savedReferences);
     showToast(`Opened ${loaded.meta.name}`);
   };
 
@@ -409,6 +468,7 @@
         project.error || "Could not save the current project.",
       );
     }
+    await flushReferenceSave(project.currentId);
 
     const canvas = canvasElement;
     if (!canvas) throw new Error("The canvas is not ready.");
@@ -421,6 +481,11 @@
   };
 
   const handleCurrentProjectDeleted = (): void => {
+    // The folder is already gone; drop pending writes so they cannot recreate
+    // it, and never flush references back into a deleted project.
+    cancelReferenceSaveTimer();
+    savedReferenceRevision = references.revision;
+
     const canvas = canvasElement;
     if (!canvas) return;
 
@@ -470,6 +535,7 @@
         project.error || "Could not save the current project.",
       );
     }
+    await flushReferenceSave(project.currentId);
 
     const loaded = await loadFromBytes(bytes);
     let mounted = false;
@@ -719,6 +785,75 @@
       type: reference.blob.type,
     });
     void importImages([file]);
+  };
+
+  /**
+   * Reference eyedropper: the window forwards bitmap coordinates; the shared
+   * eyedropper samples them and drives the same loupe overlay.
+   */
+  const hoverReferenceSample = (
+    reference: Reference,
+    bitmapX: number,
+    bitmapY: number,
+    screenX: number,
+    screenY: number,
+  ): void => {
+    const current = workspace;
+    if (!current) return;
+
+    const sampled = current.eyedropper.sampleImage(
+      reference.bitmap,
+      bitmapX,
+      bitmapY,
+      tools.eyedropperSize,
+    );
+
+    loupeState.screenX = screenX;
+    loupeState.screenY = screenY;
+    loupeState.docX = bitmapX;
+    loupeState.docY = bitmapY;
+    loupeState.color = sampled;
+    loupeActive = true;
+    drawOverlay();
+  };
+
+  const applyReferenceSample = (
+    reference: Reference,
+    bitmapX: number,
+    bitmapY: number,
+    screenX: number,
+    screenY: number,
+  ): void => {
+    const current = workspace;
+    if (!current) return;
+
+    const sampled = current.eyedropper.sampleImage(
+      reference.bitmap,
+      bitmapX,
+      bitmapY,
+      tools.eyedropperSize,
+    );
+
+    loupeState.screenX = screenX;
+    loupeState.screenY = screenY;
+    loupeState.docX = bitmapX;
+    loupeState.docY = bitmapY;
+    loupeState.color = sampled;
+    loupeActive = false;
+    drawOverlay();
+
+    if (!sampled) {
+      showToast("Nothing to pick");
+    } else {
+      color.setRGB(sampled.r, sampled.g, sampled.b);
+    }
+    tools.restorePreviousTool();
+  };
+
+  const cancelReferenceSample = (): void => {
+    if (!loupeActive) return;
+    loupeActive = false;
+    drawOverlay();
   };
 
   const chooseImportTarget = (
@@ -1019,6 +1154,11 @@
         );
         await runImportSelfTest();
 
+        const { runReferenceSelfTest } = await import(
+          "$lib/dev/referenceSelfTest"
+        );
+        await runReferenceSelfTest();
+
         const { runFlipSelfTest } = await import(
           "$lib/dev/flipSelfTest"
         );
@@ -1139,6 +1279,47 @@
   });
 
   $effect(() => {
+    // Debounced reference persistence: reference changes never touch the
+    // document, its dirty flag, or history.
+    const revision = references.revision;
+    const projectId = project.currentId;
+    if (revision === savedReferenceRevision || projectId === "") return;
+
+    savedReferenceRevision = revision;
+    cancelReferenceSaveTimer();
+    referenceSaveTimer = setTimeout(() => {
+      referenceSaveTimer = null;
+      void writeReferences(projectId);
+    }, REFERENCE_SAVE_DELAY_MS);
+  });
+
+  $effect(() => {
+    const flush = () => {
+      if (project.currentId === "") return;
+      void flushReferenceSave(project.currentId);
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
+
+    window.addEventListener("pagehide", flush);
+    window.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      window.removeEventListener("visibilitychange", onVisibility);
+    };
+  });
+
+  $effect(() => {
+    // Leaving the eyedropper must clear a reference hover loupe.
+    if (tools.tool !== "eyedropper" && loupeActive) {
+      loupeActive = false;
+      drawOverlay();
+    }
+  });
+
+  $effect(() => {
     const onResize = () => references.clampAll();
 
     window.addEventListener("resize", onResize);
@@ -1187,6 +1368,7 @@
       onNotice={showToast}
       onRequestImport={requestImport}
       onImportImages={importImages}
+      onAddReferences={addReferences}
       onToggleReferences={toggleReferences}
       onOpenGallery={() => {
         galleryOpen = true;
@@ -1225,7 +1407,14 @@
     />
     {#if references.count > 0 && !references.hidden}
       {#each references.items as reference (reference.id)}
-        <ReferenceWindow {reference} onImportToLayer={importReferenceToLayer} />
+        <ReferenceWindow
+          {reference}
+          eyedropperActive={tools.tool === "eyedropper"}
+          onImportToLayer={importReferenceToLayer}
+          onEyedropperHover={hoverReferenceSample}
+          onEyedropperApply={applyReferenceSample}
+          onEyedropperCancel={cancelReferenceSample}
+        />
       {/each}
     {/if}
     <Toast message={toastMessage} />
@@ -1290,6 +1479,9 @@
     display: block;
     width: 100%;
     height: 100%;
+    /* Above the UI layer so the eyedropper loupe stays visible over reference
+       windows; it never receives pointer events. */
+    z-index: 2;
     pointer-events: none;
   }
 

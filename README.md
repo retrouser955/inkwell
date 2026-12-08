@@ -56,7 +56,18 @@ Android tablets.
 - Floating reference windows (up to 4) as non-modal DOM overlays: a canvas
   view with pan, anchored wheel zoom, two-finger pinch, flip, grayscale,
   0.1-1 opacity, header drag, corner resize, minimize-to-tab, position lock,
-  fit, import-to-layer, and a top-bar hide-all toggle (Shift+Tab).
+  fit, import-to-layer, and top-bar Reference / Hide all buttons (Shift+Tab).
+- Reference-window eyedropper: while the eyedropper tool is active, hovering or
+  picking inside a reference samples its original bitmap colors (1/3/5/9 px
+  average, un-premultiplied) with the same loupe, even when grayscale is on, and
+  never pans the image.
+- Reference persistence per project: original image blobs plus a validated
+  `references.json` are debounced one second and written atomically into the
+  project folder, restored when the project opens, copied by Duplicate, and
+  removed with Delete. Corrupt references are skipped with a console warning.
+- A dev-only reference self-test that saves two windows, reloads them and their
+  settings, then corrupts one image and checks the project still opens with the
+  other.
 - A dev-only import self-test that round-trips a transparent PNG, a 3000 px
   photo, and an invalid file through import, undo, and redo.
 - An in-memory `.inkwell` project format: validated manifest, cached PNG layer
@@ -974,6 +985,47 @@ I had leftover opencode go credits so this was a project I created as an experim
 - Reference windows are cleared whenever `mountWorkspace` opens a different
   project (open, create, import, or delete), but opening and closing the gallery
   keeps them because it does not remount the workspace.
+- Reference eyedropper sampling reuses the workspace `Eyedropper` through a new
+  `sampleImage(bitmap, x, y, size)` path, so the 9x9 scratch canvas, alpha
+  weighting, and unpremultiplied averaging are identical to document picks.
+  `referenceScreenToBitmap` inverts the window's center+pan+zoom+flip transform;
+  the bitmap is the source, so sampling ignores the grayscale CSS filter.
+- While the eyedropper tool is active, `ReferenceWindow` forwards pen and mouse
+  down/move/up to the page callbacks instead of panning, and pen hover updates
+  the shared loupe without a button press. Touch still pans and pinches. The
+  page draws the loupe on the rope overlay, which now sits above the UI layer
+  so the loupe is visible over the window being sampled.
+- Reference files live in `projects/<id>/references/`: one
+  `<id>.<png|jpg|webp>` per window (original blob bytes) plus
+  `references.json` (`version: 1` and every window field). The index uses the
+  same temp-write-then-rename helper as project files, is written after the
+  images, and stale image/temp files are deleted afterwards. The `.inkwell` zip
+  format is untouched.
+- The index parser validates the version, requires finite numbers and booleans,
+  rejects ids that are not `[A-Za-z0-9_-]+`, and rejects any file name with path
+  separators. A corrupt index is ignored as a whole; a corrupt entry, missing
+  image, or failed decode only skips that window, with a console warning.
+- Reference changes bump `ReferenceState.revision`; the page debounces one
+  second and writes with the project id captured at schedule time. Writes are
+  chained so they never overlap. Opening, creating, or importing a project
+  flushes the old project's references first, and pagehide/visibility-hidden
+  flush the current one, so closing the app does not lose the last move.
+  Reference writes never call `project.touch()` or push history.
+- Opening a project reads `references.json` before mounting, mounts the
+  document (which clears the previous windows), then decodes the saved blobs
+  with the shared 4096 px decoder and restores every window clamped to the
+  current app size. Extra entries beyond four are ignored. Deleting a project
+  removes its folder recursively, including references; duplicating copies the
+  references folder file by file.
+- The top bar adds a "Reference" button (its own hidden multi-file picker,
+  disabled at four windows) and "Hide all"/"Show all", both highlighted while
+  any reference is visible. Shift+Tab still toggles them.
+- `runReferenceSelfTest` uses a temporary project id, saves two PNG references
+  with different rects, views, opacity, flip, grayscale, lock, minimize, and z,
+  reloads them through the real storage + a fresh `ReferenceState`, then
+  overwrites one image with junk and checks the project still loads with only
+  the healthy window. It deletes its folder at the end. It needs the Tauri
+  filesystem, so it logs SKIP on the web dev server instead of failing.
 - Drag-and-drop now goes through `requestImport` too, so dropped files follow the
   same remembered target or show the chooser.
 - The "Adjust after import" toggle is stored under

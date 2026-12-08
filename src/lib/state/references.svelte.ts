@@ -6,6 +6,10 @@
  */
 
 import { decodeImageBitmap } from "$lib/engine/imageDecode";
+import type {
+  ReferenceFileEntry,
+  ReferenceSaveItem,
+} from "$lib/engine/references/format";
 
 export interface Reference {
   id: string;
@@ -64,6 +68,8 @@ export class ReferenceState {
   items = $state<Reference[]>([]);
   /** Hides every window without removing it. */
   hidden = $state(false);
+  /** Bumped on every user-visible change so the page can debounce saving. */
+  revision = $state(0);
 
   private onNotice: ((message: string) => void) | null = null;
   private nextZ = 1;
@@ -122,6 +128,7 @@ export class ReferenceState {
       this.fitReference(inserted);
       this.clampRect(inserted);
       this.hidden = false;
+      this.touch();
       return inserted;
     } catch (error) {
       this.onNotice?.(
@@ -139,6 +146,7 @@ export class ReferenceState {
 
     this.items[index].bitmap.close();
     this.items.splice(index, 1);
+    this.touch();
   }
 
   bringToFront(id: string): void {
@@ -153,6 +161,7 @@ export class ReferenceState {
 
     reference.z = this.nextZ++;
     if (this.nextZ > 1_000_000) this.renormalizeZ();
+    this.touch();
   }
 
   update(id: string, partial: Partial<Reference>): void {
@@ -169,6 +178,7 @@ export class ReferenceState {
       );
     }
     this.clampRect(reference);
+    this.touch();
   }
 
   /** Fits the image inside its window and centers it. */
@@ -176,6 +186,7 @@ export class ReferenceState {
     const reference = this.find(id);
     if (!reference) return;
     this.fitReference(reference);
+    this.touch();
   }
 
   /** Toggles the top-bar hide-all switch. */
@@ -190,6 +201,92 @@ export class ReferenceState {
     }
   }
 
+  /**
+   * Restores saved windows. A missing or corrupt image is skipped with a
+   * console warning; it never fails the project load. Restoring does not bump
+   * `revision`, so loading never schedules a save.
+   */
+  async restore(entries: readonly ReferenceFileEntry[]): Promise<void> {
+    for (const entry of entries) {
+      if (this.items.length >= REFERENCE_MAX_COUNT) {
+        console.warn(
+          `[references] Ignoring saved references beyond the ${REFERENCE_MAX_COUNT}-window limit.`,
+        );
+        break;
+      }
+
+      try {
+        const bitmap = await decodeImageBitmap(entry.blob);
+        const meta = entry.meta;
+
+        this.items.push({
+          id: meta.id,
+          name: meta.name,
+          bitmap,
+          blob: entry.blob,
+          x: meta.x,
+          y: meta.y,
+          w: meta.w,
+          h: meta.h,
+          viewZoom: clamp(
+            meta.viewZoom,
+            REFERENCE_MIN_ZOOM,
+            REFERENCE_MAX_ZOOM,
+          ),
+          viewPanX: meta.viewPanX,
+          viewPanY: meta.viewPanY,
+          opacity: clamp(meta.opacity, 0.1, 1),
+          flipX: meta.flipX,
+          grayscale: meta.grayscale,
+          locked: meta.locked,
+          minimized: meta.minimized,
+          z: meta.z,
+        });
+      } catch (error) {
+        console.warn(
+          `[references] Skipping restored reference "${entry.meta.name}":`,
+          error,
+        );
+      }
+    }
+
+    this.clampAll();
+    this.hidden = false;
+
+    this.nextZ = 1;
+    for (const reference of this.items) {
+      if (reference.z >= this.nextZ) this.nextZ = reference.z + 1;
+    }
+  }
+
+  /** Snapshot handed to the storage layer after a debounce. */
+  toSaveItems(): ReferenceSaveItem[] {
+    const items: ReferenceSaveItem[] = [];
+
+    for (const reference of this.items) {
+      items.push({
+        id: reference.id,
+        name: reference.name,
+        blob: reference.blob,
+        x: reference.x,
+        y: reference.y,
+        w: reference.w,
+        h: reference.h,
+        viewZoom: reference.viewZoom,
+        viewPanX: reference.viewPanX,
+        viewPanY: reference.viewPanY,
+        opacity: reference.opacity,
+        flipX: reference.flipX,
+        grayscale: reference.grayscale,
+        locked: reference.locked,
+        minimized: reference.minimized,
+        z: reference.z,
+      });
+    }
+
+    return items;
+  }
+
   /** Drops every window and releases its bitmap. */
   clear(): void {
     for (const reference of this.items) {
@@ -197,6 +294,11 @@ export class ReferenceState {
     }
     this.items = [];
     this.hidden = false;
+    this.nextZ = 1;
+  }
+
+  private touch(): void {
+    this.revision++;
   }
 
   private find(id: string): Reference | undefined {

@@ -12,6 +12,42 @@ export interface SampledColor {
   a: number;
 }
 
+/** A pixel coordinate inside an image, in bitmap pixels. */
+export interface BitmapPoint {
+  x: number;
+  y: number;
+}
+
+/**
+ * Maps a reference window's content point (CSS pixels below the header) to a
+ * bitmap pixel through the window's pan, zoom, and horizontal flip. Writes into
+ * `out` so sampling never allocates.
+ */
+export function referenceScreenToBitmap(
+  localX: number,
+  localY: number,
+  contentWidth: number,
+  contentHeight: number,
+  bitmapWidth: number,
+  bitmapHeight: number,
+  viewZoom: number,
+  viewPanX: number,
+  viewPanY: number,
+  flipX: boolean,
+  out: BitmapPoint,
+): BitmapPoint {
+  const zoom = viewZoom > 0 ? viewZoom : 1;
+  const flip = flipX ? -1 : 1;
+
+  out.x =
+    bitmapWidth / 2 +
+    (localX - contentWidth / 2 - viewPanX) / (flip * zoom);
+  out.y =
+    bitmapHeight / 2 + (localY - contentHeight / 2 - viewPanY) / zoom;
+  return out;
+}
+
+
 const SAMPLE_MAX = 9;
 const LOUPE_SIZE = 11;
 const LOUPE_HALF = (LOUPE_SIZE - 1) / 2;
@@ -35,7 +71,9 @@ export class Eyedropper {
   private readonly loupeCanvas: OffscreenCanvas;
   private readonly loupeContext: OffscreenCanvasRenderingContext2D;
   private readonly loupeImage = new ImageData(LOUPE_SIZE, LOUPE_SIZE);
-  private sourceCanvas: OffscreenCanvas | null = null;
+  private source: CanvasImageSource | null = null;
+  private sourceWidth = 0;
+  private sourceHeight = 0;
 
   constructor() {
     this.sampleCanvas = new OffscreenCanvas(SAMPLE_MAX, SAMPLE_MAX);
@@ -74,14 +112,60 @@ export class Eyedropper {
         : doc.activeLayer.canvas;
     if (!canvas) return null;
 
-    this.sourceCanvas = canvas;
+    return this.sampleRegion(
+      canvas,
+      doc.width,
+      doc.height,
+      docX,
+      docY,
+      size,
+    );
+  }
 
-    const regionSize = Math.min(size, doc.width, doc.height);
-    const centerX = clamp(Math.round(docX), 0, doc.width - 1);
-    const centerY = clamp(Math.round(docY), 0, doc.height - 1);
+  /**
+   * Samples a reference bitmap at a bitmap-pixel coordinate. The bitmap keeps
+   * its original colors, so grayscale previews still pick true colors.
+   */
+  sampleImage(
+    image: ImageBitmap,
+    pixelX: number,
+    pixelY: number,
+    size: EyedropperSize,
+  ): SampledColor | null {
+    return this.sampleRegion(
+      image,
+      image.width,
+      image.height,
+      pixelX,
+      pixelY,
+      size,
+    );
+  }
+
+  /**
+   * Averages a square region from any source. RGB is unpremultiplied and
+   * weighted by alpha, matching the document sampler.
+   */
+  private sampleRegion(
+    source: CanvasImageSource,
+    sourceWidth: number,
+    sourceHeight: number,
+    x: number,
+    y: number,
+    size: EyedropperSize,
+  ): SampledColor | null {
+    this.source = source;
+    this.sourceWidth = sourceWidth;
+    this.sourceHeight = sourceHeight;
+
+    if (sourceWidth <= 0 || sourceHeight <= 0) return null;
+
+    const regionSize = Math.min(size, sourceWidth, sourceHeight);
+    const centerX = clamp(Math.round(x), 0, sourceWidth - 1);
+    const centerY = clamp(Math.round(y), 0, sourceHeight - 1);
     const half = Math.floor(regionSize / 2);
-    const regionX = clamp(centerX - half, 0, doc.width - regionSize);
-    const regionY = clamp(centerY - half, 0, doc.height - regionSize);
+    const regionX = clamp(centerX - half, 0, sourceWidth - regionSize);
+    const regionY = clamp(centerY - half, 0, sourceHeight - regionSize);
 
     const context = this.sampleContext;
     context.setTransform(1, 0, 0, 1, 0, 0);
@@ -89,7 +173,7 @@ export class Eyedropper {
     context.globalCompositeOperation = "source-over";
     context.clearRect(0, 0, SAMPLE_MAX, SAMPLE_MAX);
     context.drawImage(
-      canvas,
+      source,
       regionX,
       regionY,
       regionSize,
@@ -143,18 +227,18 @@ export class Eyedropper {
     context.globalCompositeOperation = "source-over";
     context.clearRect(0, 0, LOUPE_SIZE, LOUPE_SIZE);
 
-    const source = this.sourceCanvas;
+    const source = this.source;
     if (source) {
-      const centerX = clamp(Math.round(docX), 0, source.width - 1);
-      const centerY = clamp(Math.round(docY), 0, source.height - 1);
+      const centerX = clamp(Math.round(docX), 0, this.sourceWidth - 1);
+      const centerY = clamp(Math.round(docY), 0, this.sourceHeight - 1);
       const startX = centerX - LOUPE_HALF;
       const startY = centerY - LOUPE_HALF;
       const sourceX = Math.max(0, startX);
       const sourceY = Math.max(0, startY);
       const copyWidth =
-        Math.min(source.width, startX + LOUPE_SIZE) - sourceX;
+        Math.min(this.sourceWidth, startX + LOUPE_SIZE) - sourceX;
       const copyHeight =
-        Math.min(source.height, startY + LOUPE_SIZE) - sourceY;
+        Math.min(this.sourceHeight, startY + LOUPE_SIZE) - sourceY;
 
       if (copyWidth > 0 && copyHeight > 0) {
         context.drawImage(
