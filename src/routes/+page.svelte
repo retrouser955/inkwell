@@ -22,6 +22,8 @@
   import type { ImportTarget } from "$lib/state/importChoice.svelte";
   import { layers } from "$lib/state/layers.svelte";
   import { project } from "$lib/state/project.svelte";
+  import { references } from "$lib/state/references.svelte";
+  import type { Reference } from "$lib/state/references.svelte";
   import { pickProjectFile, saveExportFile } from "$lib/storage/exports";
   import { loadProject, saveProject } from "$lib/storage/projects";
   import type { ProjectMeta } from "$lib/storage/projects";
@@ -29,6 +31,7 @@
   import Gallery from "$lib/ui/Gallery.svelte";
   import ImportChooser from "$lib/ui/ImportChooser.svelte";
   import Logo from "$lib/ui/Logo.svelte";
+  import ReferenceWindow from "$lib/ui/ReferenceWindow.svelte";
   import SelectionBar from "$lib/ui/SelectionBar.svelte";
   import Toast from "$lib/ui/Toast.svelte";
   import ToolSliders from "$lib/ui/ToolSliders.svelte";
@@ -209,6 +212,9 @@
       workspace.document.commitTransform();
     }
     closeWorkspace();
+
+    // Reference windows belong to the project that was open.
+    references.clear();
 
     untrack(() => layers.attach(inkDocument));
     const viewport = new Viewport();
@@ -692,8 +698,27 @@
       return;
     }
 
-    // Reference windows land in the next prompt; keep the flow in place.
-    showToast("Reference view coming next");
+    void addReferences(files);
+  };
+
+  /** "As reference" destination: one floating window per picked file. */
+  const addReferences = async (files: File[]): Promise<void> => {
+    for (const file of files) {
+      await references.add(file);
+    }
+  };
+
+  const toggleReferences = (): void => {
+    if (references.count === 0) return;
+    references.toggleHidden();
+    showToast(references.hidden ? "References hidden" : "References shown");
+  };
+
+  const importReferenceToLayer = (reference: Reference): void => {
+    const file = new File([reference.blob], reference.name, {
+      type: reference.blob.type,
+    });
+    void importImages([file]);
   };
 
   const chooseImportTarget = (
@@ -804,6 +829,20 @@
       }
 
       if (galleryOpen) return;
+
+      if (
+        event.key === "Tab" &&
+        event.shiftKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        !isEditable(target) &&
+        references.count > 0
+      ) {
+        event.preventDefault();
+        toggleReferences();
+        return;
+      }
 
       if (
         !event.ctrlKey &&
@@ -1095,6 +1134,21 @@
     drawOverlay();
   });
 
+  $effect(() => {
+    references.setNoticeHandler(showToast);
+  });
+
+  $effect(() => {
+    const onResize = () => references.clampAll();
+
+    window.addEventListener("resize", onResize);
+    window.addEventListener("orientationchange", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("orientationchange", onResize);
+    };
+  });
+
   function isEditable(target: EventTarget | null): boolean {
     if (!(target instanceof HTMLElement)) return false;
     if (target.isContentEditable) return true;
@@ -1133,6 +1187,7 @@
       onNotice={showToast}
       onRequestImport={requestImport}
       onImportImages={importImages}
+      onToggleReferences={toggleReferences}
       onOpenGallery={() => {
         galleryOpen = true;
       }}
@@ -1168,6 +1223,11 @@
       diameter={cursorDiameter}
       visible={cursor.visible}
     />
+    {#if references.count > 0 && !references.hidden}
+      {#each references.items as reference (reference.id)}
+        <ReferenceWindow {reference} onImportToLayer={importReferenceToLayer} />
+      {/each}
+    {/if}
     <Toast message={toastMessage} />
     {#if importChooserOpen}
       <ImportChooser

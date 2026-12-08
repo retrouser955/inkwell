@@ -52,7 +52,11 @@ Android tablets.
 - One import flow for the top-bar "Import image" button, image drag-and-drop,
   and the layers panel: a chooser sheet offers "As layer(s)", "As reference",
   and "Cancel" plus a persisted "Remember my choice" toggle. "As reference"
-  reports "Reference view coming next" until reference windows land.
+  opens a floating reference window per file.
+- Floating reference windows (up to 4) as non-modal DOM overlays: a canvas
+  view with pan, anchored wheel zoom, two-finger pinch, flip, grayscale,
+  0.1-1 opacity, header drag, corner resize, minimize-to-tab, position lock,
+  fit, import-to-layer, and a top-bar hide-all toggle (Shift+Tab).
 - A dev-only import self-test that round-trips a transparent PNG, a 3000 px
   photo, and an invalid file through import, undo, and redo.
 - An in-memory `.inkwell` project format: validated manifest, cached PNG layer
@@ -896,8 +900,9 @@ I had leftover opencode go credits so this was a project I created as an experim
   options (`resizeQuality: "high"`) so no canvas above the limits is ever
   allocated. A small image keeps `scale = 1` and is drawn with smoothing off so
   its pixels stay exact; a downscaled image uses high-quality smoothing.
-  `importImage.ts` keeps only `fitPlacement`, and layers plus future reference
-  windows decode through the same function.
+  `importImage.ts` keeps only `fitPlacement`. Layers decode through
+  `decodeImageFile` and reference windows through `decodeImageBitmap`, both
+  backed by the same limits/resize helper.
 - `fitPlacement` centers the placed image and returns `{ x, y, scale }`. Its
   `x`/`y` are rounded from the rounded draw size, so the drawn rectangle, the
   selection rectangle, and the transform frame all line up.
@@ -929,9 +934,46 @@ I had leftover opencode go credits so this was a project I created as an experim
   panel header menu clears the saved target and is disabled while nothing is
   remembered.
 - The chooser is a modal sheet inside the UI layer with a scrim, a file count,
-  Escape to cancel, and 44 px buttons. Its "As reference" path only toasts
-  "Reference view coming next" for now; the sheet is already final so the
-  reference prompt only needs to implement that branch.
+  Escape to cancel, and 44 px buttons. "As reference" sends the picked files to
+  `ReferenceState.add`, which opens one floating window per file.
+- Reference windows are non-modal DOM overlays in the UI layer, so they never
+  touch the document, history, layers, or exports. The top-bar hide-all toggle
+  (and Shift+Tab) merely unmounts them; their state and rects stay, so showing
+  them again restores the same layout.
+- Reference decoding uses the shared `imageDecode.ts` path via
+  `decodeImageBitmap`, capped at 4096 px per side (16.7 MP) with the same 50 MB
+  file cap. Each window owns one `ImageBitmap`, drawn from the original Blob
+  kept for import-to-layer; `remove` and project changes close the bitmap.
+- Windows start at 280 px wide, with the height from the image aspect ratio
+  (120-360 px), placed top-right and staggered 24 px. The default view fits and
+  centers the image. Every window rect is clamped inside the viewport with a
+  56 px top inset so the header never hides under the top bar; `clampAll` runs
+  on `resize` and `orientationchange`.
+- A window's header is 44 px tall for the drag hit area, with only the top 36 px
+  painted dark, and its minimize/options/close buttons are 44x44. The
+  bottom-right resize handle is a 44x44 hit area with a small corner mark;
+  resizing is clamped to 160x120 and the viewport.
+- Drag, resize, pan, pinch, and the header controls use Pointer Events with
+  capture. Content panning ignores menu targets. While the position is locked,
+  the window refuses header drags and resizes (the handle is hidden) but the
+  image can still be panned and zoomed.
+- Wheel zoom is non-passive and anchored at the pointer; pinch keeps the image
+  point under the two-finger center fixed while scaling. Double tap (touch,
+  320 ms / 24 px) and double-click (pen, mouse) fit the image, matching the Fit
+  menu item. Tapping anywhere in a window brings it to front.
+- The ⋯ menu holds opacity (10-100%), Flip, Grayscale, Fit, Lock position, and
+  Import to layer. The menu is constrained to the window box and scrolls so it
+  never intercepts pointer events outside the window. Grayscale is a CSS
+  `filter` and opacity is CSS, so toggling them does not redraw the canvas.
+- The canvas coalesces redraws through one `requestAnimationFrame` frame and
+  only re-renders when the bitmap, size, zoom, pan, or flip changes, using
+  `imageSmoothingQuality: "high"`.
+- "Import to layer" wraps the stored blob in a `File` and reuses `importImages`,
+  so it decodes with the shared path, respects the 20-layer cap, and adds one
+  history entry through `Document.importImageAsLayer`.
+- Reference windows are cleared whenever `mountWorkspace` opens a different
+  project (open, create, import, or delete), but opening and closing the gallery
+  keeps them because it does not remount the workspace.
 - Drag-and-drop now goes through `requestImport` too, so dropped files follow the
   same remembered target or show the chooser.
 - The "Adjust after import" toggle is stored under

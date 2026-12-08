@@ -3,6 +3,7 @@
   import { color } from "$lib/state/color.svelte";
   import { project } from "$lib/state/project.svelte";
   import { layers } from "$lib/state/layers.svelte";
+  import { references } from "$lib/state/references.svelte";
   import type { ImageBackground } from "$lib/engine/export";
   import BrushPicker from "./BrushPicker.svelte";
   import ColorPanel from "./ColorPanel.svelte";
@@ -20,6 +21,7 @@
     onRequestImport: (files: File[]) => void;
     /** Layers panel import: always goes straight to layers, no chooser. */
     onImportImages: (files: File[]) => void;
+    onToggleReferences: () => void;
     onOpenGallery?: () => void;
     onSelectEyedropper: () => void;
     onExportPng: (background: ImageBackground) => Promise<string | null>;
@@ -35,6 +37,7 @@
     onNotice,
     onRequestImport,
     onImportImages,
+    onToggleReferences,
     onOpenGallery = () => {},
     onSelectEyedropper,
     onExportPng,
@@ -472,6 +475,39 @@
     aria-hidden="true"
     tabindex="-1"
   />
+
+  {#if references.items.length > 0}
+    <button
+      type="button"
+      class="icon-button"
+      class:active={references.hidden}
+      aria-label={references.hidden ? "Show references" : "Hide references"}
+      title={references.hidden
+        ? "Show references (Shift+Tab)"
+        : "Hide references (Shift+Tab)"}
+      onclick={() => {
+        brushOpen = false;
+        colorOpen = false;
+        layersOpen = false;
+        stabilizationOpen = false;
+        eyedropperOpen = false;
+        onToggleReferences();
+      }}
+    >
+      {#if references.hidden}
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"></path>
+          <circle cx="12" cy="12" r="2.5"></circle>
+        </svg>
+      {:else}
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"></path>
+          <circle cx="12" cy="12" r="2.5"></circle>
+          <path d="M4 4l16 16"></path>
+        </svg>
+      {/if}
+    </button>
+  {/if}
 
   <button
     type="button"
