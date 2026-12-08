@@ -215,8 +215,9 @@
     }
     closeWorkspace();
 
-    // Reference windows belong to the project that was open.
-    references.clear();
+    // Reference windows belong to the project that was open. Untracked because
+    // the startup mount effect owns this call and must not track writes.
+    untrack(() => references.clear());
 
     untrack(() => layers.attach(inkDocument));
     const viewport = new Viewport();
@@ -388,6 +389,7 @@
 
   let referenceSaveTimer: ReturnType<typeof setTimeout> | null = null;
   let savedReferenceRevision = 0;
+  let referenceSaveUnwritten = false;
   let referenceSaveChain: Promise<void> = Promise.resolve();
 
   /** Serializes reference writes so two saves never overlap. */
@@ -422,8 +424,10 @@
    */
   const flushReferenceSave = async (projectId: string): Promise<void> => {
     cancelReferenceSaveTimer();
+    const unsaved = referenceSaveUnwritten;
+    referenceSaveUnwritten = false;
     savedReferenceRevision = references.revision;
-    if (projectId === "") return;
+    if (projectId === "" || !unsaved) return;
     await writeReferences(projectId);
   };
 
@@ -484,6 +488,7 @@
     // The folder is already gone; drop pending writes so they cannot recreate
     // it, and never flush references back into a deleted project.
     cancelReferenceSaveTimer();
+    referenceSaveUnwritten = false;
     savedReferenceRevision = references.revision;
 
     const canvas = canvasElement;
@@ -1286,9 +1291,11 @@
     if (revision === savedReferenceRevision || projectId === "") return;
 
     savedReferenceRevision = revision;
+    referenceSaveUnwritten = true;
     cancelReferenceSaveTimer();
     referenceSaveTimer = setTimeout(() => {
       referenceSaveTimer = null;
+      referenceSaveUnwritten = false;
       void writeReferences(projectId);
     }, REFERENCE_SAVE_DELAY_MS);
   });

@@ -1017,6 +1017,10 @@ I had leftover opencode go credits so this was a project I created as an experim
   current app size. Extra entries beyond four are ignored. Deleting a project
   removes its folder recursively, including references; duplicating copies the
   references folder file by file.
+- `mountWorkspace` clears the reference state inside `untrack`, like the layer
+  mirror. The one-time startup mount effect calls it, and tracking the clear
+  would make that effect read and write `references.items`, which caused an
+  infinite `effect_update_depth_exceeded` loop and a blank app on launch.
 - The top bar adds a "Reference" button (its own hidden multi-file picker,
   disabled at four windows) and "Hide all"/"Show all", both highlighted while
   any reference is visible. Shift+Tab still toggles them.
