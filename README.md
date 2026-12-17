@@ -78,6 +78,9 @@ Android tablets.
 - Project storage in the app local data folder (`projects/<id>/`) with
   `project.inkwell`, a separate gallery `thumbnail.png`, and `meta.json`, all
   written through temp files and renamed into place.
+- A browser storage adapter backed by IndexedDB with the same project,
+  reference, and gallery operations, plus browser downloads for PNG, JPG, and
+  `.inkwell` exports and a hidden file input for project import.
 - Autosave four seconds after the last change, plus saves when the window is
   hidden or unloaded, Ctrl+S, and a manual Save button.
 - A top-bar save status ("Saved", "Saving...", "Unsaved") and a Gallery button.
@@ -1193,3 +1196,15 @@ I had leftover opencode go credits so this was a project I created as an experim
   `onHoldToPick`, leave history empty, and leave the layer hash unchanged, while
   a move past 6 px must commit exactly one entry. A quick tap is also checked to
   stay a normal stroke.
+- Storage modules are thin facades that pick a Tauri filesystem adapter or a
+  browser IndexedDB adapter at runtime based on `__TAURI_INTERNALS__`. Tauri
+  modules are imported dynamically, so web builds never touch the Tauri APIs.
+- The browser adapter uses raw IndexedDB instead of a dependency such as Dexie
+  to avoid lockfile churn, and keeps metadata/thumbnails,
+  project zip bytes, and reference files in separate stores written in single
+  transactions.
+- Web exports and project import use the browser download and file input
+  paths. The browser export returns the downloaded file name so the existing
+  "Exported to ..." notice still has a destination to show.
+- `projects.tauri.ts` still owns the `.tmp` + rename atomic writes on desktop;
+  IndexedDB transactions provide atomicity for the browser stores.
