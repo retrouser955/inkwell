@@ -299,12 +299,7 @@ export class Document {
     }
 
     if (this.wandBuffers) {
-      this.wandBuffers.group.width = 1;
-      this.wandBuffers.group.height = 1;
-      this.wandBuffers.clip.width = 1;
-      this.wandBuffers.clip.height = 1;
-      this.wandBuffers.layer.width = 1;
-      this.wandBuffers.layer.height = 1;
+      this.wandBuffers.dispose();
       this.wandBuffers = null;
     }
   }

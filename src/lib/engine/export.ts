@@ -46,6 +46,7 @@ async function renderImage(
     buffers,
     whiteBackground ? "#ffffff" : null,
   );
+  buffers.dispose();
 
   const blob = await canvas.convertToBlob({ type, quality });
   return new Uint8Array(await blob.arrayBuffer());

@@ -35,30 +35,73 @@ interface AntsLoop {
 const FNV_OFFSET_BASIS = 2166136261 | 0;
 const FNV_PRIME = 16777619;
 
-/** Document-sized scratch canvases shared by every composite pass. */
+/** One lazily allocated document-sized scratch canvas and its context. */
+export interface ScratchCanvas {
+  canvas: OffscreenCanvas;
+  context: OffscreenCanvasRenderingContext2D;
+}
+
+/** Document-sized scratch canvases allocated only when a composite path needs them. */
 export interface CompositeBuffers {
-  group: OffscreenCanvas;
-  groupContext: OffscreenCanvasRenderingContext2D;
-  clip: OffscreenCanvas;
-  clipContext: OffscreenCanvasRenderingContext2D;
-  layer: OffscreenCanvas;
-  layerContext: OffscreenCanvasRenderingContext2D;
+  getGroup(): ScratchCanvas | null;
+  getClip(): ScratchCanvas | null;
+  getLayer(): ScratchCanvas | null;
+  dispose(): void;
 }
 
 export function createCompositeBuffers(
   width: number,
   height: number,
 ): CompositeBuffers | null {
-  const group = new OffscreenCanvas(width, height);
-  const groupContext = group.getContext("2d");
-  const clip = new OffscreenCanvas(width, height);
-  const clipContext = clip.getContext("2d");
-  const layer = new OffscreenCanvas(width, height);
-  const layerContext = layer.getContext("2d");
+  return new CompositeBufferSet(width, height);
+}
 
-  if (!groupContext || !clipContext || !layerContext) return null;
+class CompositeBufferSet implements CompositeBuffers {
+  private group: ScratchCanvas | null = null;
+  private clip: ScratchCanvas | null = null;
+  private layer: ScratchCanvas | null = null;
 
-  return { group, groupContext, clip, clipContext, layer, layerContext };
+  constructor(
+    private readonly width: number,
+    private readonly height: number,
+  ) {}
+
+  getGroup(): ScratchCanvas | null {
+    if (!this.group) this.group = this.create();
+    return this.group;
+  }
+
+  getClip(): ScratchCanvas | null {
+    if (!this.clip) this.clip = this.create();
+    return this.clip;
+  }
+
+  getLayer(): ScratchCanvas | null {
+    if (!this.layer) this.layer = this.create();
+    return this.layer;
+  }
+
+  dispose(): void {
+    this.shrink(this.group);
+    this.shrink(this.clip);
+    this.shrink(this.layer);
+    this.group = null;
+    this.clip = null;
+    this.layer = null;
+  }
+
+  private create(): ScratchCanvas | null {
+    const canvas = new OffscreenCanvas(this.width, this.height);
+    const context = canvas.getContext("2d");
+    if (!context) return null;
+    return { canvas, context };
+  }
+
+  private shrink(scratch: ScratchCanvas | null): void {
+    if (!scratch) return;
+    scratch.canvas.width = 1;
+    scratch.canvas.height = 1;
+  }
 }
 
 /**
@@ -145,16 +188,20 @@ function drawGroup(
 
     // A solo layer with an in-progress stroke or floating transform is
     // combined on a temp copy so opacity and blend apply once.
-    const layerContext = buffers.layerContext;
+    const layerScratch = buffers.getLayer();
+    if (!layerScratch) return;
+    const layerContext = layerScratch.context;
     clearArea(document, layerContext, area);
     drawSource(layerContext, base.canvas, area);
     if (baseHasStroke) drawActiveStroke(document, layerContext, base, area);
     if (baseHasFloating) drawFloating(floating, layerContext, area);
-    drawContent(target, buffers.layer, base.opacity, base.blend, area);
+    drawContent(target, layerScratch.canvas, base.opacity, base.blend, area);
     return;
   }
 
-  const groupContext = buffers.groupContext;
+  const groupScratch = buffers.getGroup();
+  if (!groupScratch) return;
+  const groupContext = groupScratch.context;
   clearArea(document, groupContext, area);
   drawSource(groupContext, base.canvas, area);
   if (baseHasStroke) drawActiveStroke(document, groupContext, base, area);
@@ -165,7 +212,9 @@ function drawGroup(
     const layer = layers[i];
     if (!layer.visible) continue;
 
-    const clipContext = buffers.clipContext;
+    const clipScratch = buffers.getClip();
+    if (!clipScratch) continue;
+    const clipContext = clipScratch.context;
     clearArea(document, clipContext, area);
     drawSource(clipContext, layer.canvas, area);
 
@@ -192,10 +241,10 @@ function drawGroup(
     drawSource(clipContext, base.canvas, area);
     clipContext.restore();
 
-    drawContent(groupContext, buffers.clip, layer.opacity, layer.blend, area);
+    drawContent(groupContext, clipScratch.canvas, layer.opacity, layer.blend, area);
   }
 
-  drawContent(target, buffers.group, base.opacity, base.blend, area);
+  drawContent(target, groupScratch.canvas, base.opacity, base.blend, area);
 }
 
 /** Draws a full source or only the sub-rectangle `area` at the same position. */
@@ -364,6 +413,27 @@ export class Canvas2DRenderer implements Renderer {
   private antsVersion = -1;
   private antsLoops: AntsLoop[] = [];
 
+  /** Screen frame state for partial stroke redraws. */
+  private screenFrameValid = false;
+  private frameA = 0;
+  private frameB = 0;
+  private frameC = 0;
+  private frameD = 0;
+  private frameE = 0;
+  private frameF = 0;
+  private frameDpr = 0;
+  private frameScreenWidth = 0;
+  private frameScreenHeight = 0;
+  private frameDocWidth = 0;
+  private frameDocHeight = 0;
+  /** Document-space region changed in the composite since the last screen draw. */
+  private docDirtyValid = false;
+  private docDirtyMinX = 0;
+  private docDirtyMinY = 0;
+  private docDirtyMaxX = 0;
+  private docDirtyMaxY = 0;
+  private compositeFullDirty = true;
+
   constructor(
     canvas: HTMLCanvasElement,
     document: Document,
@@ -450,9 +520,13 @@ export class Canvas2DRenderer implements Renderer {
 
     this.documentCanvas = null;
     this.documentContext = null;
+    this.buffers?.dispose();
     this.buffers = null;
     this.compositeValid = false;
     this.previewActive = false;
+    this.screenFrameValid = false;
+    this.docDirtyValid = false;
+    this.compositeFullDirty = true;
     this.shadowCanvas = null;
     this.shadowContext = null;
     this.shadowKeyDpr = 0;
@@ -522,17 +596,73 @@ export class Canvas2DRenderer implements Renderer {
 
     const context = this.context;
     const dpr = this.devicePixelRatio;
+    const m = this.viewport.matrix;
+    const composite = this.documentCanvas;
 
+    const canPartial =
+      composite !== null &&
+      this.screenFrameValid &&
+      !this.compositeFullDirty &&
+      this.docDirtyValid &&
+      this.frameA === m.a &&
+      this.frameB === m.b &&
+      this.frameC === m.c &&
+      this.frameD === m.d &&
+      this.frameE === m.e &&
+      this.frameF === m.f &&
+      this.frameDpr === dpr &&
+      this.frameScreenWidth === this.screenWidth &&
+      this.frameScreenHeight === this.screenHeight &&
+      this.frameDocWidth === this.document.width &&
+      this.frameDocHeight === this.document.height;
+
+    if (canPartial && composite) {
+      this.drawPartial(context, composite, m, dpr);
+    } else {
+      this.drawFull(context, composite, m, dpr);
+    }
+
+    this.docDirtyValid = false;
+    this.compositeFullDirty = false;
+
+    if (!composite) {
+      this.screenFrameValid = false;
+      return;
+    }
+
+    this.drawSelectionPreview(context);
+    this.drawSelectionAnts(context);
+    this.drawTransformHandles(context);
+    this.syncAntsTimer();
+
+    this.screenFrameValid = true;
+    this.frameA = m.a;
+    this.frameB = m.b;
+    this.frameC = m.c;
+    this.frameD = m.d;
+    this.frameE = m.e;
+    this.frameF = m.f;
+    this.frameDpr = dpr;
+    this.frameScreenWidth = this.screenWidth;
+    this.frameScreenHeight = this.screenHeight;
+    this.frameDocWidth = this.document.width;
+    this.frameDocHeight = this.document.height;
+  }
+
+  /** Full background, cached shadow, cached composite, and overlays. */
+  private drawFull(
+    context: CanvasRenderingContext2D,
+    composite: OffscreenCanvas | null,
+    m: { a: number; b: number; c: number; d: number; e: number; f: number },
+    dpr: number,
+  ): void {
     context.setTransform(dpr, 0, 0, dpr, 0, 0);
     context.fillStyle = BACKGROUND_COLOR;
     context.fillRect(0, 0, this.screenWidth, this.screenHeight);
 
     this.drawShadow(context);
-
-    const composite = this.documentCanvas;
     if (!composite) return;
 
-    const m = this.viewport.matrix;
     context.setTransform(
       dpr * m.a,
       dpr * m.b,
@@ -546,11 +676,58 @@ export class Canvas2DRenderer implements Renderer {
     context.imageSmoothingEnabled = this.viewport.zoom <= PIXELATED_ZOOM;
     context.imageSmoothingQuality = "low";
     context.drawImage(composite, 0, 0);
+  }
 
-    this.drawSelectionPreview(context);
-    this.drawSelectionAnts(context);
-    this.drawTransformHandles(context);
-    this.syncAntsTimer();
+  /**
+   * Redraws only the screen-space area covered by the composite region changed
+   * since the previous frame. The cached shadow is static and stays untouched.
+   */
+  private drawPartial(
+    context: CanvasRenderingContext2D,
+    composite: OffscreenCanvas,
+    m: { a: number; b: number; c: number; d: number; e: number; f: number },
+    dpr: number,
+  ): void {
+    const document = this.document;
+    // Expand by one document pixel to hide antialiased clip seams and clamp
+    // to the document so the shadow outside its edge is never painted over.
+    const left = Math.max(0, Math.floor(this.docDirtyMinX) - 1);
+    const top = Math.max(0, Math.floor(this.docDirtyMinY) - 1);
+    const right = Math.min(document.width, Math.ceil(this.docDirtyMaxX) + 1);
+    const bottom = Math.min(document.height, Math.ceil(this.docDirtyMaxY) + 1);
+    if (right <= left || bottom <= top) return;
+
+    context.save();
+    context.setTransform(
+      dpr * m.a,
+      dpr * m.b,
+      dpr * m.c,
+      dpr * m.d,
+      dpr * m.e,
+      dpr * m.f,
+    );
+    context.beginPath();
+    context.rect(left, top, right - left, bottom - top);
+    context.clip();
+
+    context.setTransform(dpr, 0, 0, dpr, 0, 0);
+    context.globalAlpha = 1;
+    context.globalCompositeOperation = "source-over";
+    context.fillStyle = BACKGROUND_COLOR;
+    context.fillRect(0, 0, this.screenWidth, this.screenHeight);
+
+    context.setTransform(
+      dpr * m.a,
+      dpr * m.b,
+      dpr * m.c,
+      dpr * m.d,
+      dpr * m.e,
+      dpr * m.f,
+    );
+    context.imageSmoothingEnabled = this.viewport.zoom <= PIXELATED_ZOOM;
+    context.imageSmoothingQuality = "low";
+    context.drawImage(composite, 0, 0);
+    context.restore();
   }
 
   /** Screen-space transform box, eight handles, rotate handle, pivot dot. */
@@ -937,10 +1114,33 @@ export class Canvas2DRenderer implements Renderer {
 
     this.documentCanvas = new OffscreenCanvas(width, height);
     this.documentContext = this.documentCanvas.getContext("2d");
+    this.buffers?.dispose();
     this.buffers = createCompositeBuffers(width, height);
     this.compositeValid = false;
+    this.compositeFullDirty = true;
+    this.docDirtyValid = false;
+    this.screenFrameValid = false;
 
     return this.documentContext !== null && this.buffers !== null;
+  }
+
+  private markCompositeRegionDirty(rect: Rect): void {
+    const minX = rect.x;
+    const minY = rect.y;
+    const maxX = rect.x + rect.width;
+    const maxY = rect.y + rect.height;
+    if (!this.docDirtyValid) {
+      this.docDirtyMinX = minX;
+      this.docDirtyMinY = minY;
+      this.docDirtyMaxX = maxX;
+      this.docDirtyMaxY = maxY;
+      this.docDirtyValid = true;
+      return;
+    }
+    if (minX < this.docDirtyMinX) this.docDirtyMinX = minX;
+    if (minY < this.docDirtyMinY) this.docDirtyMinY = minY;
+    if (maxX > this.docDirtyMaxX) this.docDirtyMaxX = maxX;
+    if (maxY > this.docDirtyMaxY) this.docDirtyMaxY = maxY;
   }
 
   /**
@@ -974,6 +1174,7 @@ export class Canvas2DRenderer implements Renderer {
           const buffers = this.buffers;
           if (target && buffers) {
             compositeDocumentRegion(document, target, buffers, dirty);
+            this.markCompositeRegionDirty(dirty);
             this.compositeBaseSignature = baseSignature;
             this.compositeSignature = this.layerSignature(false);
             this.rememberPreview();
@@ -1021,6 +1222,8 @@ export class Canvas2DRenderer implements Renderer {
     if (!target || !buffers) return;
 
     compositeDocument(this.document, target, buffers);
+    this.compositeFullDirty = true;
+    this.docDirtyValid = false;
     this.compositeSignature = this.layerSignature(false);
     this.compositeBaseSignature = this.layerSignature(true);
     this.compositeValid = true;
@@ -1067,17 +1270,23 @@ function hashString(hash: number, value: string): number {
  * endpoints are bit-identical because the mask tracer computes both sides of
  * an edge with the same formula, so exact float keys are safe here.
  */
+const ANT_KEY_BASE = 65536;
+
+/** Outline coordinates are multiples of 0.5, so doubled ints fit a number key. */
+function antsPointKey(x: number, y: number): number {
+  return Math.round(x * 2) * ANT_KEY_BASE + Math.round(y * 2);
+}
+
 function buildAntsLoops(outline: Float32Array): AntsLoop[] {
   const segmentCount = Math.floor(outline.length / 4);
   if (segmentCount === 0) return [];
 
-  const adjacency = new Map<string, number[]>();
-  const keyAt = (index: number): string =>
-    `${outline[index]},${outline[index + 1]}`;
+  const adjacency = new Map<number, number[]>();
 
   for (let i = 0; i < segmentCount; i++) {
-    const startKey = keyAt(i * 4);
-    const endKey = keyAt(i * 4 + 2);
+    const base = i * 4;
+    const startKey = antsPointKey(outline[base], outline[base + 1]);
+    const endKey = antsPointKey(outline[base + 2], outline[base + 3]);
 
     const starts = adjacency.get(startKey);
     if (starts) starts.push(i);
@@ -1098,14 +1307,11 @@ function buildAntsLoops(outline: Float32Array): AntsLoop[] {
     const base = start * 4;
     const startX = outline[base];
     const startY = outline[base + 1];
-    const startKey = `${startX},${startY}`;
-    let currentKey = `${outline[base + 2]},${outline[base + 3]}`;
-    const points: number[] = [
-      startX,
-      startY,
-      outline[base + 2],
-      outline[base + 3],
-    ];
+    const endX = outline[base + 2];
+    const endY = outline[base + 3];
+    const startKey = antsPointKey(startX, startY);
+    let currentKey = antsPointKey(endX, endY);
+    const points: number[] = [startX, startY, endX, endY];
 
     // A closed contour returns to its first endpoint. Guards stop malformed
     // or open contours from looping forever.
@@ -1129,13 +1335,15 @@ function buildAntsLoops(outline: Float32Array): AntsLoop[] {
       const y1 = outline[nextBase + 1];
       const x2 = outline[nextBase + 2];
       const y2 = outline[nextBase + 3];
+      const key1 = antsPointKey(x1, y1);
+      const key2 = antsPointKey(x2, y2);
 
-      if (`${x1},${y1}` === currentKey) {
+      if (key1 === currentKey) {
         points.push(x2, y2);
-        currentKey = `${x2},${y2}`;
+        currentKey = key2;
       } else {
         points.push(x1, y1);
-        currentKey = `${x1},${y1}`;
+        currentKey = key1;
       }
     }
 

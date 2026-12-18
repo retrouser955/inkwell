@@ -92,6 +92,7 @@ export async function makeThumbnail(
   }
 
   compositeDocument(doc, compositeContext, buffers);
+  buffers.dispose();
 
   const scale = Math.min(
     1,
