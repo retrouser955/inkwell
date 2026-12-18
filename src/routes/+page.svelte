@@ -114,6 +114,19 @@
   let tileApplyChain: Promise<void> = Promise.resolve();
   let tileVersionsProject = "";
   let tileVersionsEpoch = "";
+
+  interface PendingRemoteTile {
+    document: Document;
+    projectId: string;
+    layerId: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    bitmap: ImageBitmap;
+  }
+  const pendingRemoteTiles: PendingRemoteTile[] = [];
+  let remoteTileFrame = 0;
   let previewActive = false;
   let previewLayerId: string | null = null;
   let previewLastSentAt = 0;
@@ -387,6 +400,12 @@
       clearTimeout(tileFlushTimer);
       tileFlushTimer = null;
     }
+    if (remoteTileFrame !== 0) {
+      cancelAnimationFrame(remoteTileFrame);
+      remoteTileFrame = 0;
+    }
+    for (const item of pendingRemoteTiles) item.bitmap.close();
+    pendingRemoteTiles.length = 0;
     pendingTiles.clear();
     tileFlushAgain = false;
     tileApplyChain = Promise.resolve();
@@ -505,6 +524,48 @@
     }
   }
 
+  /**
+   * Applies every decoded remote tile queued for the current frame in one
+   * document change, so a burst of tiles causes one layer sync and one
+   * composite instead of one per tile.
+   */
+  function flushRemoteTiles(): void {
+    remoteTileFrame = 0;
+    if (pendingRemoteTiles.length === 0) return;
+
+    const batch = pendingRemoteTiles.splice(0, pendingRemoteTiles.length);
+    let appliedDocument: Document | null = null;
+    try {
+      for (const item of batch) {
+        if (
+          !workspace ||
+          workspace.document !== item.document ||
+          project.currentId !== item.projectId
+        ) {
+          continue;
+        }
+        if (
+          item.document.applyRemoteTile(
+            item.layerId,
+            item.x,
+            item.y,
+            item.width,
+            item.height,
+            item.bitmap,
+            false,
+          )
+        ) {
+          appliedDocument = item.document;
+        }
+      }
+      if (appliedDocument && workspace?.document === appliedDocument) {
+        appliedDocument.emitRemoteChange();
+      }
+    } finally {
+      for (const item of batch) item.bitmap.close();
+    }
+  }
+
   function enqueueRemoteTile(tile: TileEntry): void {
     const doc = workspace?.document;
     const pid = project.currentId;
@@ -538,22 +599,34 @@
           return;
         }
 
-        try {
-          if (
-            !workspace ||
-            workspace.document !== doc ||
-            project.currentId !== pid
-          ) {
-            return;
-          }
-          const x = tile.tx * TILE_SIZE;
-          const y = tile.ty * TILE_SIZE;
-          if (x >= doc.width || y >= doc.height) return;
-          const width = Math.min(bitmap.width, doc.width - x);
-          const height = Math.min(bitmap.height, doc.height - y);
-          doc.applyRemoteTile(tile.layerId, x, y, width, height, bitmap);
-        } finally {
+        if (
+          !workspace ||
+          workspace.document !== doc ||
+          project.currentId !== pid
+        ) {
           bitmap.close();
+          return;
+        }
+        const x = tile.tx * TILE_SIZE;
+        const y = tile.ty * TILE_SIZE;
+        if (x >= doc.width || y >= doc.height) {
+          bitmap.close();
+          return;
+        }
+        const width = Math.min(bitmap.width, doc.width - x);
+        const height = Math.min(bitmap.height, doc.height - y);
+        pendingRemoteTiles.push({
+          document: doc,
+          projectId: pid,
+          layerId: tile.layerId,
+          x,
+          y,
+          width,
+          height,
+          bitmap,
+        });
+        if (remoteTileFrame === 0) {
+          remoteTileFrame = requestAnimationFrame(flushRemoteTiles);
         }
       })
       .catch((error) => {

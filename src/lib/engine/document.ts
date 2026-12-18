@@ -742,6 +742,7 @@ export class Document {
     width: number,
     height: number,
     image: CanvasImageSource,
+    emit = true,
   ): boolean {
     const layer = this.getLayer(layerId);
     if (!layer) return false;
@@ -757,13 +758,18 @@ export class Document {
     context.restore();
     markLayerDirty(layer);
     this.externalPixelVersion++;
+    if (emit) this.emitRemoteChange();
+    return true;
+  }
+
+  /** Emits a remote change event without marking the project dirty locally. */
+  emitRemoteChange(): void {
     this.changeIsRemote = true;
     try {
       this.emitChange();
     } finally {
       this.changeIsRemote = false;
     }
-    return true;
   }
 
   /**
