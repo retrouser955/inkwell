@@ -16,6 +16,7 @@
   import { SelectTool } from "$lib/engine/selection/selectTool";
   import { TransformTool } from "$lib/engine/selection/transform";
   import { Viewport } from "$lib/engine/viewport";
+  import { auth } from "$lib/state/auth.svelte";
   import { tools } from "$lib/state/tools.svelte";
   import { color, recentColors } from "$lib/state/color.svelte";
   import { importChoice } from "$lib/state/importChoice.svelte";
@@ -1281,6 +1282,10 @@
 
   $effect(() => {
     references.setNoticeHandler(showToast);
+  });
+
+  $effect(() => {
+    void auth.init();
   });
 
   $effect(() => {

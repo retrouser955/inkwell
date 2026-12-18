@@ -81,6 +81,11 @@ Android tablets.
 - A browser storage adapter backed by IndexedDB with the same project,
   reference, and gallery operations, plus browser downloads for PNG, JPG, and
   `.inkwell` exports and a hidden file input for project import.
+- Discord-only account sign-in against a self-hosted PocketBase server: a
+  top-bar Account menu, system-browser OAuth2 with a Tauri loopback callback on
+  `127.0.0.1:14210`, cached sessions refreshed on launch, and a PocketBase
+  migration that configures the `users` collection for Discord OAuth2 only.
+  Cloud project storage and collaboration use this account in later phases.
 - Autosave four seconds after the last change, plus saves when the window is
   hidden or unloaded, Ctrl+S, and a manual Save button.
 - A top-bar save status ("Saved", "Saving...", "Unsaved") and a Gallery button.
@@ -188,6 +193,15 @@ Android tablets.
 yarn
 yarn tauri dev
 ```
+
+### Discord sign-in (Phase 1)
+
+The desktop app signs in with Discord through a local PocketBase server. See
+[`server/pocketbase/README.md`](server/pocketbase/README.md) for the Discord
+application setup (redirect URI `http://127.0.0.1:14210/callback`), required
+environment variables, and how to run PocketBase. The app talks to
+`http://127.0.0.1:8090` by default; set `VITE_POCKETBASE_URL` to use another
+server. Web builds stay local-only and do not offer sign-in.
 
 ## Run on Android
 
@@ -1208,3 +1222,26 @@ I had leftover opencode go credits so this was a project I created as an experim
   "Exported to ..." notice still has a destination to show.
 - `projects.tauri.ts` still owns the `.tmp` + rename atomic writes on desktop;
   IndexedDB transactions provide atomicity for the browser stores.
+- Cloud authentication is Phase 1 only: self-hosted PocketBase, with only the
+  built-in Discord OAuth2 provider enabled and email/password, OTP, and MFA
+  disabled by migration. Discord credentials come from server environment
+  variables and are never committed. The users create rule stays open because
+  PocketBase's first-time OAuth2 sign-up uses the record create endpoint;
+  password and OTP are disabled, so open records cannot sign in without Discord.
+- Discord sign-in uses PocketBase's manual OAuth2 code exchange rather than the
+  popup flow, because Tauri webviews do not reliably support the popup plus
+  realtime-channel handshake. The app opens Discord in the system browser and a
+  minimal Rust listener on a fixed `127.0.0.1:14210` loopback port receives the
+  callback, then forwards the raw query to the frontend for state validation.
+- The OAuth callback listener is one-shot with a 5 minute timeout, cancels when
+  the user cancels sign-in, and retries binding briefly so an immediately
+  restarted sign-in does not race the previous listener closing.
+- The client uses a small typed `fetch` wrapper in `src/lib/auth/pocketbase.ts`
+  instead of adding the PocketBase JS SDK, keeping the root lockfile unchanged.
+- The PB session token is persisted in webview `localStorage` under
+  `inkwell.auth` for now. Launch refresh validates it when the server is
+  reachable and clears it on auth errors, while keeping the cached session when
+  offline. Moving it to Tauri Stronghold is deferred.
+- The account menu is a self-contained top-bar component. Web builds show a
+  desktop-only hint instead of attempting sign-in, so the browser build remains
+  entirely local.

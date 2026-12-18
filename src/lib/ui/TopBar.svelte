@@ -5,6 +5,7 @@
   import { layers } from "$lib/state/layers.svelte";
   import { references } from "$lib/state/references.svelte";
   import type { ImageBackground } from "$lib/engine/export";
+  import AccountMenu from "./AccountMenu.svelte";
   import BrushPicker from "./BrushPicker.svelte";
   import ColorPanel from "./ColorPanel.svelte";
   import ExportMenu from "./ExportMenu.svelte";
@@ -551,6 +552,8 @@
   >
     Gallery
   </button>
+
+  <AccountMenu {onNotice} />
 
   <ExportMenu
     {onExportPng}
