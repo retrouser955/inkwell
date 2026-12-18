@@ -90,6 +90,14 @@
     screenY: 0,
     visible: false,
   });
+  let cursorFrame = 0;
+  let pendingCursorScreenX = 0;
+  let pendingCursorScreenY = 0;
+  let pendingCursorVisible = false;
+  let overlayFrame = 0;
+  const labelWidthCache = new Map<string, number>();
+  const CURSOR_FONT = "600 11px Inter, 'Segoe UI', system-ui, sans-serif";
+  const PREVIEW_FONT = "600 10px Inter, 'Segoe UI', system-ui, sans-serif";
 
   const collabCursorPoint = { docX: 0, docY: 0 };
   let lastCollabCursorSentAt = 0;
@@ -183,10 +191,16 @@
     const current = workspace;
     if (current && collab.connected) {
       const matrix = current.viewport.matrix;
+      const users = collab.users;
+      context.font = CURSOR_FONT;
       for (const [connectionId, point] of collab.cursors) {
-        const user = collab.users.find(
-          (entry) => entry.connectionId === connectionId,
-        );
+        let user: (typeof users)[number] | undefined;
+        for (let i = 0; i < users.length; i++) {
+          if (users[i].connectionId === connectionId) {
+            user = users[i];
+            break;
+          }
+        }
         const color = presenceColor(user?.userId ?? connectionId);
         const sx =
           matrix.a * point.docX + matrix.c * point.docY + matrix.e;
@@ -206,8 +220,8 @@
         context.stroke();
 
         const label = user?.name || "Collaborator";
-        context.font = "600 11px Inter, 'Segoe UI', system-ui, sans-serif";
-        const textWidth = context.measureText(label).width;
+        context.font = CURSOR_FONT;
+        const textWidth = cachedTextWidth(context, CURSOR_FONT, label);
         const labelX = sx + 12;
         const labelY = sy + 14;
         context.fillStyle = "rgba(18, 18, 18, 0.86)";
@@ -219,6 +233,7 @@
       }
 
       const zoom = current.viewport.zoom;
+      context.font = PREVIEW_FONT;
       for (const preview of collab.previews.values()) {
         const points = preview.points;
         if (points.length === 0) continue;
@@ -260,9 +275,9 @@
         const lastY = matrix.b * last.docX + matrix.d * last.docY + matrix.f;
         context.globalAlpha = 1;
         context.setLineDash([]);
-        context.font = "600 10px Inter, 'Segoe UI', system-ui, sans-serif";
+        context.font = PREVIEW_FONT;
         const label = preview.name;
-        const textWidth = context.measureText(label).width;
+        const textWidth = cachedTextWidth(context, PREVIEW_FONT, label);
         context.fillStyle = "rgba(18, 18, 18, 0.78)";
         context.fillRect(lastX + 8, lastY + 8, textWidth + 10, 16);
         context.fillStyle = preview.color;
@@ -287,6 +302,29 @@
     }
   };
 
+  /** Coalesces overlay repaints (cursors, previews, rope) into one rAF. */
+  const scheduleOverlay = () => {
+    if (overlayFrame !== 0) return;
+    overlayFrame = requestAnimationFrame(() => {
+      overlayFrame = 0;
+      drawOverlay();
+    });
+  };
+
+  function cachedTextWidth(
+    context: CanvasRenderingContext2D,
+    font: string,
+    label: string,
+  ): number {
+    const key = `${font}|${label}`;
+    const cached = labelWidthCache.get(key);
+    if (cached !== undefined) return cached;
+    const width = context.measureText(label).width;
+    if (labelWidthCache.size > 256) labelWidthCache.clear();
+    labelWidthCache.set(key, width);
+    return width;
+  }
+
   const showToast = (message: string) => {
     toastMessage = message;
     if (toastTimer !== null) clearTimeout(toastTimer);
@@ -307,9 +345,23 @@
     screenY: number,
     visible: boolean,
   ) => {
-    cursor.screenX = screenX;
-    cursor.screenY = screenY;
-    cursor.visible = visible;
+    pendingCursorScreenX = screenX;
+    pendingCursorScreenY = screenY;
+    pendingCursorVisible = visible;
+    if (cursorFrame === 0) {
+      cursorFrame = requestAnimationFrame(() => {
+        cursorFrame = 0;
+        if (cursor.screenX !== pendingCursorScreenX) {
+          cursor.screenX = pendingCursorScreenX;
+        }
+        if (cursor.screenY !== pendingCursorScreenY) {
+          cursor.screenY = pendingCursorScreenY;
+        }
+        if (cursor.visible !== pendingCursorVisible) {
+          cursor.visible = pendingCursorVisible;
+        }
+      });
+    }
 
     const current = workspace;
     if (!current || !collab.connected) return;
@@ -571,6 +623,15 @@
     current.renderer.destroy();
     resetTileSync();
 
+    if (cursorFrame !== 0) {
+      cancelAnimationFrame(cursorFrame);
+      cursorFrame = 0;
+    }
+    if (overlayFrame !== 0) {
+      cancelAnimationFrame(overlayFrame);
+      overlayFrame = 0;
+    }
+
     project.detach();
     layers.detach();
 
@@ -668,9 +729,9 @@
       () => {
         renderer.markDirty();
         viewportZoom = viewport.zoom;
-        drawOverlay();
+        scheduleOverlay();
       },
-      drawOverlay,
+      scheduleOverlay,
     );
     input.enabled = !untrack(() => galleryOpen);
     input.selectActive = untrack(() => tools.tool === "select");
@@ -1309,7 +1370,7 @@
     loupeState.docY = bitmapY;
     loupeState.color = sampled;
     loupeActive = true;
-    drawOverlay();
+    scheduleOverlay();
   };
 
   const applyReferenceSample = (
@@ -1809,7 +1870,7 @@
     layers.onPropertiesChanged = (id, partial) => {
       collab.sendLayerMeta(id, partial);
     };
-    collab.onCursor = () => drawOverlay();
+    collab.onCursor = () => scheduleOverlay();
     collab.onLayerMeta = (layerId, changes) => {
       workspace?.document.applyRemoteLayerProperties(layerId, changes);
     };
@@ -1820,7 +1881,7 @@
     collab.onTile = (tile) => enqueueRemoteTile(tile);
     collab.onTileAck = (layerId, tx, ty, version) =>
       recordTileAck(layerId, tx, ty, version);
-    collab.onPreview = () => drawOverlay();
+    collab.onPreview = () => scheduleOverlay();
 
     return () => {
       layers.onPropertiesChanged = null;

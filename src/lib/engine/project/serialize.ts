@@ -31,6 +31,15 @@ const THUMBNAIL_MAX_SIZE = 320;
 
 const pngCache = new WeakMap<Layer, CachedPng>();
 
+interface CachedThumbnail {
+  signature: number;
+  bytes: Uint8Array;
+}
+
+const thumbnailCache = new WeakMap<Document, CachedThumbnail>();
+const FNV_OFFSET_BASIS = 2166136261 | 0;
+const FNV_PRIME = 16777619;
+
 /**
  * Encodes a layer to PNG bytes, reusing the cached encoding while the layer's
  * dirty version is unchanged. Layers are encoded one at a time.
@@ -61,6 +70,16 @@ export async function makeThumbnail(
   doc: Document,
   maxSize = THUMBNAIL_MAX_SIZE,
 ): Promise<Uint8Array> {
+  // Saves call saveToBytes (which embeds a thumbnail) and then ask for the
+  // gallery thumbnail again. Cache the encoded bytes per document state so
+  // the layer stack is only flattened and encoded once.
+  const signature = thumbnailSignature(doc);
+  const cacheable = maxSize === THUMBNAIL_MAX_SIZE;
+  if (cacheable) {
+    const cached = thumbnailCache.get(doc);
+    if (cached && cached.signature === signature) return cached.bytes;
+  }
+
   const composite = new OffscreenCanvas(doc.width, doc.height);
   const compositeContext = composite.getContext("2d");
   if (!compositeContext) {
@@ -92,7 +111,40 @@ export async function makeThumbnail(
   thumbnailContext.drawImage(composite, 0, 0, width, height);
 
   const blob = await thumbnail.convertToBlob({ type: "image/png" });
-  return new Uint8Array(await blob.arrayBuffer());
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  if (cacheable) thumbnailCache.set(doc, { signature, bytes });
+  return bytes;
+}
+
+/** Hashes every layer property and pixel version the flattened stack reads. */
+function thumbnailSignature(doc: Document): number {
+  let hash = FNV_OFFSET_BASIS;
+  const hashNumber = (value: number): void => {
+    hash = Math.imul(hash ^ value, FNV_PRIME);
+  };
+  const hashString = (value: string): void => {
+    for (let i = 0; i < value.length; i++) {
+      hash = Math.imul(hash ^ value.charCodeAt(i), FNV_PRIME);
+    }
+  };
+
+  hashNumber(doc.width);
+  hashNumber(doc.height);
+  hashNumber(doc.transformVersion);
+  const layers = doc.layers;
+  hashNumber(layers.length);
+  for (let i = 0; i < layers.length; i++) {
+    const layer = layers[i];
+    hashString(layer.id);
+    hashNumber(layer.dirtyVersion);
+    hashNumber(layer.visible ? 1 : 0);
+    hashNumber(layer.clipped ? 1 : 0);
+    hashNumber(Math.round(layer.opacity * 1000));
+    hashString(layer.blend);
+  }
+  const floating = doc.floatingSelection;
+  hashString(floating ? floating.layerId : "");
+  return hash;
 }
 
 /**
