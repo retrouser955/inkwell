@@ -102,6 +102,9 @@ export class ViewportInput {
   private selectPointerId: number | null = null;
   private transformPointerId: number | null = null;
   private eyedropperPointerId: number | null = null;
+  private lastStrokeDocX = 0;
+  private lastStrokeDocY = 0;
+  private batchEmitted = false;
   private eyedropperFrame = 0;
   private pendingEyedropperScreenX = 0;
   private pendingEyedropperScreenY = 0;
@@ -671,9 +674,13 @@ export class ViewportInput {
   }
 
   private extendTransform(event: PointerEvent): void {
-    const coalesced = event.getCoalescedEvents?.() ?? [];
-    for (let i = 0; i < coalesced.length; i++) {
-      this.transformTool.move(coalesced[i].offsetX, coalesced[i].offsetY);
+    const coalesced = event.getCoalescedEvents
+      ? event.getCoalescedEvents()
+      : null;
+    if (coalesced) {
+      for (let i = 0; i < coalesced.length; i++) {
+        this.transformTool.move(coalesced[i].offsetX, coalesced[i].offsetY);
+      }
     }
     this.transformTool.move(event.offsetX, event.offsetY);
   }
@@ -688,9 +695,13 @@ export class ViewportInput {
   }
 
   private extendSelect(event: PointerEvent): void {
-    const coalesced = event.getCoalescedEvents?.() ?? [];
-    for (let i = 0; i < coalesced.length; i++) {
-      this.selectTool.move(coalesced[i].offsetX, coalesced[i].offsetY);
+    const coalesced = event.getCoalescedEvents
+      ? event.getCoalescedEvents()
+      : null;
+    if (coalesced) {
+      for (let i = 0; i < coalesced.length; i++) {
+        this.selectTool.move(coalesced[i].offsetX, coalesced[i].offsetY);
+      }
     }
     this.selectTool.move(event.offsetX, event.offsetY);
   }
@@ -903,13 +914,30 @@ export class ViewportInput {
 
   private extendStroke(event: PointerEvent, lift = false): void {
     const isPen = event.pointerType === "pen";
-    const coalesced = event.getCoalescedEvents?.() ?? [];
+    const coalesced = event.getCoalescedEvents
+      ? event.getCoalescedEvents()
+      : null;
 
-    for (let i = 0; i < coalesced.length; i++) {
-      this.extendStrokePoint(coalesced[i], isPen);
+    this.brush.beginBatch();
+    this.batchEmitted = false;
+    try {
+      if (coalesced) {
+        for (let i = 0; i < coalesced.length; i++) {
+          this.extendStrokePoint(coalesced[i], isPen);
+        }
+      }
+      this.extendStrokePoint(event, isPen, lift);
+    } finally {
+      this.brush.endBatch();
     }
-    this.extendStrokePoint(event, isPen, lift);
 
+    if (this.batchEmitted) {
+      this.onStrokePreview?.(
+        "move",
+        this.lastStrokeDocX,
+        this.lastStrokeDocY,
+      );
+    }
     if (this.ropeActive) this.onRope();
   }
 
@@ -941,7 +969,9 @@ export class ViewportInput {
         point.tiltX,
         point.tiltY,
       );
-      this.onStrokePreview?.("move", docPoint.docX, docPoint.docY);
+      this.lastStrokeDocX = docPoint.docX;
+      this.lastStrokeDocY = docPoint.docY;
+      this.batchEmitted = true;
     }
   }
 
@@ -974,7 +1004,12 @@ export class ViewportInput {
 
     this.strokePointerId = null;
     this.stabilizer.end();
-    this.flushStabilizer();
+    this.brush.beginBatch();
+    try {
+      this.flushStabilizer();
+    } finally {
+      this.brush.endBatch();
+    }
     this.ropeActive = false;
     this.onRope();
     this.brush.end();

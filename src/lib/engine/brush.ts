@@ -108,6 +108,11 @@ export class BrushEngine {
   /** Stroke rect kept so the next lift clears only the previous footprint. */
   private lastStrokeRect: Rect | null = null;
 
+  private batchOpen = false;
+  private readonly batchRectScratch: Rect = { x: 0, y: 0, width: 0, height: 0 };
+  private readonly strokeRectScratch: Rect = { x: 0, y: 0, width: 0, height: 0 };
+  private readonly dirtyRectScratch: Rect = { x: 0, y: 0, width: 0, height: 0 };
+
   constructor(
     document: Document,
     preset: BrushPreset,
@@ -154,6 +159,7 @@ export class BrushEngine {
     if (!this.canPaintActiveLayer()) return false;
 
     this.active = true;
+    this.batchOpen = false;
     this.directTool =
       this.preset.blend === "smudge"
         ? "smudge"
@@ -233,6 +239,26 @@ export class BrushEngine {
     return this.preset.blend === "multiply" ? "multiply" : "source-over";
   }
 
+  /**
+   * Groups several `extend` calls (for example every coalesced sample and
+   * stabilizer output of one pointer event) so grain, selection clipping, and
+   * change notifications run once over the unioned dirty rectangle.
+   */
+  beginBatch(): void {
+    this.batchOpen = true;
+  }
+
+  endBatch(): void {
+    if (!this.batchOpen) return;
+    this.batchOpen = false;
+    if (!this.active) return;
+
+    this.document.strokeOpacity = clamp01(this.opacity);
+    const rect = this.applyGrain();
+    if (!this.directTool) this.updateClippedStroke(rect);
+    this.onChange();
+  }
+
   extend(
     docX: number,
     docY: number,
@@ -262,6 +288,8 @@ export class BrushEngine {
     this.previousPressure = clampedPressure;
     this.previousTiltX = tiltX;
     this.previousTiltY = tiltY;
+    if (this.batchOpen) return;
+
     this.document.strokeOpacity = clamp01(this.opacity);
     const rect = this.applyGrain();
     if (!this.directTool) this.updateClippedStroke(rect);
@@ -1317,12 +1345,12 @@ export class BrushEngine {
 
     if (right <= x || bottom <= y) return null;
 
-    return {
-      x,
-      y,
-      width: right - x,
-      height: bottom - y,
-    };
+    const rect = this.batchRectScratch;
+    rect.x = x;
+    rect.y = y;
+    rect.width = right - x;
+    rect.height = bottom - y;
+    return rect;
   }
 
   private strokeRect(): Rect | null {
@@ -1330,10 +1358,7 @@ export class BrushEngine {
 
     const x = Math.max(0, Math.floor(this.dirtyMinDocX));
     const y = Math.max(0, Math.floor(this.dirtyMinDocY));
-    const right = Math.min(
-      this.document.width,
-      Math.ceil(this.dirtyMaxDocX),
-    );
+    const right = Math.min(this.document.width, Math.ceil(this.dirtyMaxDocX));
     const bottom = Math.min(
       this.document.height,
       Math.ceil(this.dirtyMaxDocY),
@@ -1341,35 +1366,35 @@ export class BrushEngine {
 
     if (right <= x || bottom <= y) return null;
 
-    return {
-      x,
-      y,
-      width: right - x,
-      height: bottom - y,
-    };
+    const rect = this.strokeRectScratch;
+    rect.x = x;
+    rect.y = y;
+    rect.width = right - x;
+    rect.height = bottom - y;
+    return rect;
   }
 
   private dirtyRect(): Rect | null {
-    const rect = this.strokeRect();
-    if (!rect) return null;
+    const stroke = this.strokeRect();
+    if (!stroke) return null;
 
     const selection = this.document.selection;
     const bounds = selection.bounds;
-    if (selection.isEmpty() || !bounds) return rect;
+    if (selection.isEmpty() || !bounds) return stroke;
 
-    const x = Math.max(rect.x, bounds.x);
-    const y = Math.max(rect.y, bounds.y);
-    const right = Math.min(rect.x + rect.width, bounds.x + bounds.w);
-    const bottom = Math.min(rect.y + rect.height, bounds.y + bounds.h);
+    const x = Math.max(stroke.x, bounds.x);
+    const y = Math.max(stroke.y, bounds.y);
+    const right = Math.min(stroke.x + stroke.width, bounds.x + bounds.w);
+    const bottom = Math.min(stroke.y + stroke.height, bounds.y + bounds.h);
 
     if (right <= x || bottom <= y) return null;
 
-    return {
-      x,
-      y,
-      width: right - x,
-      height: bottom - y,
-    };
+    const rect = this.dirtyRectScratch;
+    rect.x = x;
+    rect.y = y;
+    rect.width = right - x;
+    rect.height = bottom - y;
+    return rect;
   }
 
   private effectiveSize(
