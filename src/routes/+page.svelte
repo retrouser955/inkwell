@@ -982,6 +982,44 @@
     return saveExportFile(project.name, bytes, "project");
   };
 
+  const importCloudGalleryProject = async (): Promise<boolean> => {
+    const bytes = await pickProjectFile();
+    if (bytes === null) return false;
+
+    const saved = await project.flush();
+    if (!saved) {
+      throw new Error(
+        project.error || "Could not save the current project.",
+      );
+    }
+    await flushReferenceSave(project.currentId);
+
+    const loaded = await loadFromBytes(bytes);
+    let mounted = false;
+
+    try {
+      const canvas = canvasElement;
+      if (!canvas) throw new Error("The canvas is not ready.");
+
+      const name =
+        loaded.meta.name.trim().slice(0, 120) || "Imported project";
+      const meta = await createCloudProjectOnServer(
+        loaded.doc,
+        { name, width: loaded.doc.width, height: loaded.doc.height },
+        auth.token,
+        auth.user?.id ?? "",
+      );
+
+      mountWorkspace(canvas, loaded.doc, meta, "owner");
+      mounted = true;
+      showToast(`Imported ${meta.name} to cloud`);
+      return true;
+    } catch (error) {
+      if (!mounted) loaded.doc.dispose();
+      throw error;
+    }
+  };
+
   const importGalleryProject = async (): Promise<boolean> => {
     const bytes = await pickProjectFile();
     if (bytes === null) return false;
@@ -2016,6 +2054,7 @@
         onCreateCloudProject={createCloudGalleryProject}
         onCurrentDeleted={handleCurrentProjectDeleted}
         onImportProject={importGalleryProject}
+        onImportCloudProject={importCloudGalleryProject}
       />
     {/if}
   </div>

@@ -1386,3 +1386,9 @@ I had leftover opencode go credits so this was a project I created as an experim
   `ProjectState` ignores it for dirty/autosave and the save-notice trigger, so
   one user's stroke does not make every peer autosave and bounce
   "saved changes" toasts back and forth.
+- The Cloud gallery tab adds **Import to cloud**. It picks a local `.inkwell`
+  file, validates and loads it through `loadFromBytes` (including the 20-layer
+  cap and format version checks), then uploads a fresh snapshot and thumbnail
+  via `createCloudProject`, owned by the signed-in user. Imported projects
+  mount as owner-editable cloud projects; `release-0.9.0.md` documents the
+  feature.

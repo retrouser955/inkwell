@@ -40,6 +40,7 @@
     ) => Promise<void>;
     onCurrentDeleted: () => void;
     onImportProject: () => Promise<boolean>;
+    onImportCloudProject: () => Promise<boolean>;
   }
 
   let {
@@ -50,6 +51,7 @@
     onCreateCloudProject,
     onCurrentDeleted,
     onImportProject,
+    onImportCloudProject,
   }: Props = $props();
 
   const PRESETS = [
@@ -517,6 +519,21 @@
     }
   }
 
+  async function importCloudProject(): Promise<void> {
+    if (busy) return;
+
+    importing = true;
+    try {
+      const imported = await onImportCloudProject();
+      if (imported) onClose();
+    } catch (error) {
+      dialogMessage = messageOf(error);
+      dialog = "error";
+    } finally {
+      importing = false;
+    }
+  }
+
   function openJoinDialog(): void {
     joinCode = "";
     joinError = "";
@@ -702,6 +719,14 @@
             Import
           </button>
         {:else if auth.status === "signedIn"}
+          <button
+            type="button"
+            class="header-button"
+            disabled={busy || cloudLoading}
+            onclick={() => void importCloudProject()}
+          >
+            Import to cloud
+          </button>
           <button
             type="button"
             class="header-button"
