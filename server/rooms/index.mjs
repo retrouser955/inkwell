@@ -90,7 +90,11 @@ wss.on("connection", (ws) => {
     }
   }, HELLO_TIMEOUT_MS);
 
-  ws.on("message", (raw) => {
+  ws.on("message", (raw, isBinary) => {
+    if (isBinary) {
+      handleBinaryTiles(client, raw);
+      return;
+    }
     let message;
     try {
       message = JSON.parse(String(raw));
@@ -317,41 +321,38 @@ function handleRoomMessage(client, message) {
     }
 
     case "tile": {
-      if (client.role === "viewer") return;
-      const layerId =
-        typeof message.layerId === "string" ? message.layerId : "";
-      const tx = message.tx;
-      const ty = message.ty;
-      const data = message.data;
-      if (
-        !layerId ||
-        !Number.isInteger(tx) ||
-        !Number.isInteger(ty) ||
-        tx < 0 ||
-        ty < 0 ||
-        tx > 4096 ||
-        ty > 4096 ||
-        !isBase64Tile(data)
-      ) {
-        return;
-      }
-      if (!canEditLayer(room, client, layerId)) return;
-
-      const entry = {
-        layerId,
-        tx,
-        ty,
-        version: ++room.tileSeq,
-        data,
-      };
-      room.tiles.set(`${layerId}:${tx}:${ty}`, entry);
+      const entry = acceptTile(room, client, message);
+      if (!entry) return;
       broadcast(room, { type: "tile", ...entry }, client.connectionId);
       send(client, {
         type: "tile-ack",
-        layerId,
-        tx,
-        ty,
+        layerId: entry.layerId,
+        tx: entry.tx,
+        ty: entry.ty,
         version: entry.version,
+      });
+      return;
+    }
+
+    case "tiles": {
+      if (client.role === "viewer") return;
+      const list = Array.isArray(message.tiles) ? message.tiles : [];
+      if (list.length === 0 || list.length > 64) return;
+      const accepted = [];
+      for (const item of list) {
+        const entry = acceptTile(room, client, item);
+        if (entry) accepted.push(entry);
+      }
+      if (accepted.length === 0) return;
+      broadcast(room, { type: "tiles", tiles: accepted }, client.connectionId);
+      send(client, {
+        type: "tile-acks",
+        acks: accepted.map((entry) => ({
+          layerId: entry.layerId,
+          tx: entry.tx,
+          ty: entry.ty,
+          version: entry.version,
+        })),
       });
       return;
     }
@@ -613,6 +614,178 @@ function sanitizeLayerChanges(value) {
   }
 
   return Object.keys(changes).length > 0 ? changes : null;
+}
+
+function handleBinaryTiles(client, raw) {
+  if (!client.authenticated || client.role === "viewer") return;
+  const room = client.room;
+  if (!room) return;
+
+  const buffer = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+  if (buffer.length < 4) return;
+  const headerLength = buffer.readUInt32LE(0);
+  if (
+    headerLength === 0 ||
+    headerLength > 65536 ||
+    4 + headerLength > buffer.length
+  ) {
+    return;
+  }
+
+  let header;
+  try {
+    header = JSON.parse(
+      buffer.toString("utf8", 4, 4 + headerLength),
+    );
+  } catch {
+    return;
+  }
+  if (
+    typeof header !== "object" ||
+    header === null ||
+    header.type !== "tiles" ||
+    !Array.isArray(header.tiles)
+  ) {
+    return;
+  }
+  const list = header.tiles;
+  if (list.length === 0 || list.length > 64) return;
+
+  let offset = 4 + headerLength;
+  const accepted = [];
+  const payloads = [];
+  for (const item of list) {
+    if (typeof item !== "object" || item === null) return;
+    const layerId = typeof item.layerId === "string" ? item.layerId : "";
+    const tx = item.tx;
+    const ty = item.ty;
+    const length = item.length;
+    if (
+      !layerId ||
+      !Number.isInteger(tx) ||
+      !Number.isInteger(ty) ||
+      tx < 0 ||
+      ty < 0 ||
+      tx > 4096 ||
+      ty > 4096 ||
+      !Number.isInteger(length) ||
+      length <= 0 ||
+      length > 1_500_000 ||
+      offset + length > buffer.length
+    ) {
+      return;
+    }
+    const payload = buffer.subarray(offset, offset + length);
+    offset += length;
+    if (!isPngPayload(payload)) return;
+    if (!canEditLayer(room, client, layerId)) continue;
+
+    const entry = {
+      layerId,
+      tx,
+      ty,
+      version: ++room.tileSeq,
+      data: payload.toString("base64"),
+    };
+    room.tiles.set(`${layerId}:${tx}:${ty}`, entry);
+    accepted.push(entry);
+    payloads.push(payload);
+  }
+
+  if (accepted.length === 0) return;
+  broadcastBinary(room, accepted, payloads, client.connectionId);
+  send(client, {
+    type: "tile-acks",
+    acks: accepted.map((entry) => ({
+      layerId: entry.layerId,
+      tx: entry.tx,
+      ty: entry.ty,
+      version: entry.version,
+    })),
+  });
+}
+
+function isPngPayload(buffer) {
+  return (
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  );
+}
+
+/** Builds a binary tile batch frame matching the client's decodeTileBatch. */
+function buildBinaryTileFrame(entries, payloads) {
+  const header = {
+    type: "tiles",
+    tiles: entries.map((entry, index) => ({
+      layerId: entry.layerId,
+      tx: entry.tx,
+      ty: entry.ty,
+      version: entry.version,
+      length: payloads[index].length,
+    })),
+  };
+  const headerBuffer = Buffer.from(JSON.stringify(header), "utf8");
+  let total = 4 + headerBuffer.length;
+  for (const payload of payloads) total += payload.length;
+  const frame = Buffer.allocUnsafe(total);
+  frame.writeUInt32LE(headerBuffer.length, 0);
+  headerBuffer.copy(frame, 4);
+  let offset = 4 + headerBuffer.length;
+  for (const payload of payloads) {
+    payload.copy(frame, offset);
+    offset += payload.length;
+  }
+  return frame;
+}
+
+function broadcastBinary(room, entries, payloads, exceptConnectionId = null) {
+  const data = buildBinaryTileFrame(entries, payloads);
+  for (const client of room.clients.values()) {
+    if (client.connectionId === exceptConnectionId) continue;
+    if (client.ws.readyState === WebSocket.OPEN) {
+      client.ws.send(data, { binary: true });
+    }
+  }
+}
+
+function acceptTile(room, client, message) {
+  if (client.role === "viewer") return null;
+  if (typeof message !== "object" || message === null) return null;
+  const layerId =
+    typeof message.layerId === "string" ? message.layerId : "";
+  const tx = message.tx;
+  const ty = message.ty;
+  const data = message.data;
+  if (
+    !layerId ||
+    !Number.isInteger(tx) ||
+    !Number.isInteger(ty) ||
+    tx < 0 ||
+    ty < 0 ||
+    tx > 4096 ||
+    ty > 4096 ||
+    !isBase64Tile(data)
+  ) {
+    return null;
+  }
+  if (!canEditLayer(room, client, layerId)) return null;
+
+  const entry = {
+    layerId,
+    tx,
+    ty,
+    version: ++room.tileSeq,
+    data,
+  };
+  room.tiles.set(`${layerId}:${tx}:${ty}`, entry);
+  return entry;
 }
 
 function broadcast(room, message, exceptConnectionId = null) {

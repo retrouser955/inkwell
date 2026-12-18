@@ -58,6 +58,131 @@ export interface TileEntry {
   version: number;
   /** Base64-encoded PNG of the tile (at most 128x128). */
   data: string;
+  /** Raw PNG bytes when the tile arrived in a binary batch frame. */
+  bytes?: Uint8Array;
+}
+
+/** Client-sent tile payload before the room assigns a version. */
+export interface TilePayload {
+  layerId: string;
+  tx: number;
+  ty: number;
+  /** Base64-encoded PNG of the tile (at most 128x128). */
+  data: string;
+}
+
+/** Binary tile upload entry; bytes are the raw PNG payload. */
+export interface TileBinaryPayload {
+  layerId: string;
+  tx: number;
+  ty: number;
+  bytes: Uint8Array;
+}
+
+const BINARY_HEADER_MAX_BYTES = 65536;
+const textDecoder = new TextDecoder();
+const textEncoder = new TextEncoder();
+
+/**
+ * Encodes a batch of tiles as one binary WebSocket frame:
+ * [u32 little-endian header length][UTF-8 JSON header][raw PNG bytes...].
+ */
+export function encodeTileBatch(tiles: TileBinaryPayload[]): ArrayBuffer {
+  const header = {
+    type: "tiles",
+    tiles: tiles.map((tile) => ({
+      layerId: tile.layerId,
+      tx: tile.tx,
+      ty: tile.ty,
+      length: tile.bytes.byteLength,
+    })),
+  };
+  const headerBytes = textEncoder.encode(JSON.stringify(header));
+  let total = 4 + headerBytes.byteLength;
+  for (const tile of tiles) total += tile.bytes.byteLength;
+
+  const buffer = new ArrayBuffer(total);
+  const view = new DataView(buffer);
+  const output = new Uint8Array(buffer);
+  view.setUint32(0, headerBytes.byteLength, true);
+  output.set(headerBytes, 4);
+  let offset = 4 + headerBytes.byteLength;
+  for (const tile of tiles) {
+    output.set(tile.bytes, offset);
+    offset += tile.bytes.byteLength;
+  }
+  return buffer;
+}
+
+/** Decodes a binary tile batch frame into tile entries with raw PNG bytes. */
+export function decodeTileBatch(buffer: ArrayBuffer): TileEntry[] {
+  if (buffer.byteLength < 4) return [];
+  const view = new DataView(buffer);
+  const headerLength = view.getUint32(0, true);
+  if (
+    headerLength === 0 ||
+    headerLength > BINARY_HEADER_MAX_BYTES ||
+    4 + headerLength > buffer.byteLength
+  ) {
+    return [];
+  }
+
+  let header: unknown;
+  try {
+    header = JSON.parse(
+      textDecoder.decode(new Uint8Array(buffer, 4, headerLength)),
+    );
+  } catch {
+    return [];
+  }
+  const record = asRecord(header);
+  const list = record && Array.isArray(record.tiles) ? record.tiles : null;
+  if (!record || record.type !== "tiles" || !list) return [];
+
+  const all = new Uint8Array(buffer);
+  let offset = 4 + headerLength;
+  const tiles: TileEntry[] = [];
+  for (const raw of list) {
+    const entry = asRecord(raw);
+    if (!entry) break;
+    const layerId = readString(entry.layerId);
+    const tx = entry.tx;
+    const ty = entry.ty;
+    const version = entry.version;
+    const length = entry.length;
+    if (
+      !layerId ||
+      typeof tx !== "number" ||
+      !Number.isInteger(tx) ||
+      tx < 0 ||
+      typeof ty !== "number" ||
+      !Number.isInteger(ty) ||
+      ty < 0 ||
+      typeof version !== "number" ||
+      !Number.isFinite(version) ||
+      version < 0 ||
+      typeof length !== "number" ||
+      !Number.isInteger(length) ||
+      length <= 0 ||
+      offset + length > buffer.byteLength
+    ) {
+      break;
+    }
+    const bytes = all.slice(offset, offset + length);
+    offset += length;
+    tiles.push({ layerId, tx, ty, version, data: "", bytes });
+  }
+  return tiles;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function readString(value: unknown): string {
+  return typeof value === "string" ? value : "";
 }
 
 export interface StrokePreviewInput {
@@ -89,6 +214,7 @@ export type ClientMessage =
   | { type: "lock-release"; layerId?: string }
   | { type: "layer-meta"; layerId: string; changes: LayerChanges }
   | { type: "tile"; layerId: string; tx: number; ty: number; data: string }
+  | { type: "tiles"; tiles: TilePayload[] }
   | ({
       type: "preview";
     } & StrokePreviewInput)
@@ -123,12 +249,22 @@ export type ServerMessage =
     }
   | { type: "layer-meta"; layerId: string; changes: LayerChanges }
   | { type: "tile" } & TileEntry
+  | { type: "tiles"; tiles: TileEntry[] }
   | {
       type: "tile-ack";
       layerId: string;
       tx: number;
       ty: number;
       version: number;
+    }
+  | {
+      type: "tile-acks";
+      acks: Array<{
+        layerId: string;
+        tx: number;
+        ty: number;
+        version: number;
+      }>;
     }
   | ({
       type: "preview";

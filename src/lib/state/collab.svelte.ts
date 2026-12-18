@@ -1,5 +1,7 @@
 import {
   collabRoomsUrl,
+  decodeTileBatch,
+  encodeTileBatch,
   type ClientMessage,
   type CollabRole,
   type CursorPosition,
@@ -9,7 +11,9 @@ import {
   type ProjectUpdatedInfo,
   type RemoteStrokePreview,
   type StrokePreviewInput,
+  type TileBinaryPayload,
   type TileEntry,
+  type TilePayload,
 } from "$lib/collab/protocol";
 
 export type CollabStatus =
@@ -177,9 +181,32 @@ export class CollabState {
   }
 
   sendTile(layerId: string, tx: number, ty: number, data: string): void {
+    this.sendTiles([{ layerId, tx, ty, data }]);
+  }
+
+  sendTiles(tiles: TilePayload[]): void {
     if (this.status !== "connected" || this.role === "viewer") return;
-    if (!layerId || !data) return;
-    this.send({ type: "tile", layerId, tx, ty, data });
+    const valid = tiles.filter(
+      (tile) => tile.layerId.length > 0 && tile.data.length > 0,
+    );
+    if (valid.length === 0) return;
+    this.send({ type: "tiles", tiles: valid });
+  }
+
+  /** Sends a batch of raw PNG tiles in one binary WebSocket frame. */
+  sendTileBatch(tiles: TileBinaryPayload[]): void {
+    if (this.status !== "connected" || this.role === "viewer") return;
+    const valid = tiles.filter(
+      (tile) => tile.layerId.length > 0 && tile.bytes.byteLength > 0,
+    );
+    if (valid.length === 0) return;
+    const socket = this.socket;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    try {
+      socket.send(encodeTileBatch(valid));
+    } catch {
+      // A close event will reset the session.
+    }
   }
 
   sendPreview(input: StrokePreviewInput): void {
@@ -224,6 +251,7 @@ export class CollabState {
     }
 
     this.socket = socket;
+    socket.binaryType = "arraybuffer";
 
     socket.onopen = () => {
       if (generation !== this.generation) return;
@@ -236,8 +264,13 @@ export class CollabState {
 
     socket.onmessage = (event) => {
       if (generation !== this.generation) return;
-      if (typeof event.data !== "string") return;
-      this.handleMessage(event.data);
+      if (typeof event.data === "string") {
+        this.handleMessage(event.data);
+        return;
+      }
+      if (event.data instanceof ArrayBuffer) {
+        this.handleBinaryTiles(event.data);
+      }
     };
 
     socket.onerror = () => {
@@ -418,6 +451,39 @@ export class CollabState {
         return;
       }
 
+      case "tiles": {
+        const list = Array.isArray(message.tiles) ? message.tiles : [];
+        for (const entry of list) {
+          const tile = parseTile(entry);
+          if (tile) this.onTile?.(tile);
+        }
+        return;
+      }
+
+      case "tile-acks": {
+        const list = Array.isArray(message.acks) ? message.acks : [];
+        for (const entry of list) {
+          const ack = asRecord(entry);
+          if (!ack) continue;
+          const layerId = readString(ack.layerId);
+          const tx = ack.tx;
+          const ty = ack.ty;
+          const version = ack.version;
+          if (
+            layerId &&
+            typeof tx === "number" &&
+            Number.isInteger(tx) &&
+            typeof ty === "number" &&
+            Number.isInteger(ty) &&
+            typeof version === "number" &&
+            Number.isFinite(version)
+          ) {
+            this.onTileAck?.(layerId, tx, ty, version);
+          }
+        }
+        return;
+      }
+
       case "tile-ack": {
         const layerId = readString(message.layerId);
         const tx = message.tx;
@@ -522,6 +588,11 @@ export class CollabState {
       default:
         return;
     }
+  }
+
+  private handleBinaryTiles(buffer: ArrayBuffer): void {
+    const tiles = decodeTileBatch(buffer);
+    for (const tile of tiles) this.onTile?.(tile);
   }
 
   private syncCursorsFromUsers(): void {

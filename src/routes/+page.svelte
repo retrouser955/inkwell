@@ -6,12 +6,11 @@
   } from "$lib/cloud/projects";
   import type { CloudRole } from "$lib/cloud/projects";
   import { presenceColor } from "$lib/collab/protocol";
-  import type { TileEntry } from "$lib/collab/protocol";
+  import type { TileBinaryPayload, TileEntry } from "$lib/collab/protocol";
   import {
     TILE_SIZE,
     TileEncoder,
     base64ToBytes,
-    bytesToBase64,
     tileKey,
     tileRange,
   } from "$lib/collab/tiles";
@@ -102,20 +101,27 @@
   let lastCollabSaveNotice = "";
   let collabSaveKey = "";
 
-  const tileEncoder = new TileEncoder();
+  const TILE_ENCODE_CONCURRENCY = 4;
+  const TILE_SEND_BATCH = 8;
+  const REMOTE_DECODE_CONCURRENCY = 4;
+  const tileEncoders = Array.from(
+    { length: TILE_ENCODE_CONCURRENCY },
+    () => new TileEncoder(),
+  );
   const tileVersions = new Map<string, number>();
   /** Pending local tiles per layer, packed as (ty << 16) | tx. */
   const pendingTiles = new Map<string, Set<number>>();
   let tileFlushTimer: ReturnType<typeof setTimeout> | null = null;
   let tileFlushRunning = false;
   let tileFlushAgain = false;
-  let tileApplyChain: Promise<void> = Promise.resolve();
   let tileVersionsProject = "";
   let tileVersionsEpoch = "";
 
   interface PendingRemoteTile {
     document: Document;
     projectId: string;
+    key: string;
+    version: number;
     layerId: string;
     x: number;
     y: number;
@@ -123,7 +129,15 @@
     height: number;
     bitmap: ImageBitmap;
   }
+  interface RemoteDecodeTask {
+    document: Document;
+    projectId: string;
+    key: string;
+    tile: TileEntry;
+  }
   const pendingRemoteTiles: PendingRemoteTile[] = [];
+  const remoteDecodeQueue: RemoteDecodeTask[] = [];
+  let remoteDecodeActive = 0;
   let remoteTileFrame = 0;
   let previewActive = false;
   let previewLayerId: string | null = null;
@@ -404,9 +418,9 @@
     }
     for (const item of pendingRemoteTiles) item.bitmap.close();
     pendingRemoteTiles.length = 0;
+    remoteDecodeQueue.length = 0;
     pendingTiles.clear();
     tileFlushAgain = false;
-    tileApplyChain = Promise.resolve();
     tileVersions.clear();
     tileVersionsProject = "";
     tileVersionsEpoch = "";
@@ -478,6 +492,12 @@
 
         const entries = [...pendingTiles.entries()];
         pendingTiles.clear();
+        const sendBatch: TileBinaryPayload[] = [];
+        const flushSendBatch = (): void => {
+          if (sendBatch.length === 0) return;
+          collab.sendTileBatch(sendBatch);
+          sendBatch.length = 0;
+        };
 
         for (const [layerId, tileSet] of entries) {
           if (!workspace || workspace.document !== doc) return;
@@ -489,27 +509,37 @@
           const layer = doc.getLayer(layerId);
           if (!layer) continue;
 
-          for (const packed of tileSet) {
+          const tiles = Array.from(tileSet);
+          for (let start = 0; start < tiles.length; start += tileEncoders.length) {
+            const chunk = tiles.slice(start, start + tileEncoders.length);
+            const encoded = await Promise.all(
+              chunk.map(async (packed, slot) => {
+                const tx = packed & 0xffff;
+                const ty = packed >>> 16;
+                try {
+                  const bytes = await tileEncoders[slot].encode(
+                    layer.canvas,
+                    tx,
+                    ty,
+                    doc.width,
+                    doc.height,
+                  );
+                  return { layerId, tx, ty, bytes };
+                } catch (error) {
+                  console.warn("[collab] Could not encode a tile:", error);
+                  return null;
+                }
+              }),
+            );
             if (!collab.connected || workspace?.document !== doc) return;
-            const tx = packed & 0xffff;
-            const ty = packed >>> 16;
-            let bytes: Uint8Array;
-            try {
-              bytes = await tileEncoder.encode(
-                layer.canvas,
-                tx,
-                ty,
-                doc.width,
-                doc.height,
-              );
-            } catch (error) {
-              console.warn("[collab] Could not encode a tile:", error);
-              continue;
+            for (const tile of encoded) {
+              if (!tile) continue;
+              sendBatch.push(tile);
+              if (sendBatch.length >= TILE_SEND_BATCH) flushSendBatch();
             }
-            if (!collab.connected || workspace?.document !== doc) return;
-            collab.sendTile(layerId, tx, ty, bytesToBase64(bytes));
           }
         }
+        flushSendBatch();
       }
     } finally {
       tileFlushRunning = false;
@@ -525,7 +555,7 @@
       tileVersionsProject = pid;
       tileVersionsEpoch = collab.epoch;
       tileVersions.clear();
-      tileApplyChain = Promise.resolve();
+      remoteDecodeQueue.length = 0;
     }
   }
 
@@ -562,7 +592,8 @@
         if (
           !workspace ||
           workspace.document !== item.document ||
-          project.currentId !== item.projectId
+          project.currentId !== item.projectId ||
+          tileVersions.get(item.key) !== item.version
         ) {
           continue;
         }
@@ -600,60 +631,78 @@
     if (previous !== undefined && tile.version <= previous) return;
     tileVersions.set(key, tile.version);
 
-    tileApplyChain = tileApplyChain
-      .then(async () => {
-        if (
-          !workspace ||
-          workspace.document !== doc ||
-          project.currentId !== pid
-        ) {
-          return;
-        }
+    remoteDecodeQueue.push({ document: doc, projectId: pid, key, tile });
+    pumpRemoteDecodeQueue();
+  }
 
-        let bitmap: ImageBitmap;
-        try {
-          const bytes = base64ToBytes(tile.data);
-          bitmap = await createImageBitmap(
-            new Blob([new Uint8Array(bytes)], { type: "image/png" }),
-          );
-        } catch (error) {
-          console.warn("[collab] Could not decode a tile:", error);
-          return;
-        }
-
-        if (
-          !workspace ||
-          workspace.document !== doc ||
-          project.currentId !== pid
-        ) {
-          bitmap.close();
-          return;
-        }
-        const x = tile.tx * TILE_SIZE;
-        const y = tile.ty * TILE_SIZE;
-        if (x >= doc.width || y >= doc.height) {
-          bitmap.close();
-          return;
-        }
-        const width = Math.min(bitmap.width, doc.width - x);
-        const height = Math.min(bitmap.height, doc.height - y);
-        pendingRemoteTiles.push({
-          document: doc,
-          projectId: pid,
-          layerId: tile.layerId,
-          x,
-          y,
-          width,
-          height,
-          bitmap,
-        });
-        if (remoteTileFrame === 0) {
-          remoteTileFrame = requestAnimationFrame(flushRemoteTiles);
-        }
-      })
-      .catch((error) => {
-        console.warn("[collab] Could not apply a tile:", error);
+  function pumpRemoteDecodeQueue(): void {
+    while (
+      remoteDecodeActive < REMOTE_DECODE_CONCURRENCY &&
+      remoteDecodeQueue.length > 0
+    ) {
+      const task = remoteDecodeQueue.shift();
+      if (!task) break;
+      remoteDecodeActive++;
+      void decodeRemoteTile(task).finally(() => {
+        remoteDecodeActive--;
+        pumpRemoteDecodeQueue();
       });
+    }
+  }
+
+  async function decodeRemoteTile(task: RemoteDecodeTask): Promise<void> {
+    const { document: doc, projectId: pid, key, tile } = task;
+    if (
+      !workspace ||
+      workspace.document !== doc ||
+      project.currentId !== pid
+    ) {
+      return;
+    }
+
+    let bitmap: ImageBitmap;
+    try {
+      const bytes = tile.bytes
+        ? new Uint8Array(tile.bytes)
+        : new Uint8Array(base64ToBytes(tile.data));
+      bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+    } catch (error) {
+      console.warn("[collab] Could not decode a tile:", error);
+      return;
+    }
+
+    if (
+      !workspace ||
+      workspace.document !== doc ||
+      project.currentId !== pid ||
+      tileVersions.get(key) !== tile.version
+    ) {
+      bitmap.close();
+      return;
+    }
+    const x = tile.tx * TILE_SIZE;
+    const y = tile.ty * TILE_SIZE;
+    if (x >= doc.width || y >= doc.height) {
+      bitmap.close();
+      return;
+    }
+    const width = Math.min(bitmap.width, doc.width - x);
+    const height = Math.min(bitmap.height, doc.height - y);
+    pendingRemoteTiles.push({
+      document: doc,
+      projectId: pid,
+      key,
+      version: tile.version,
+      layerId: tile.layerId,
+      x,
+      y,
+      width,
+      height,
+      bitmap,
+    });
+    if (remoteTileFrame === 0) {
+      remoteTileFrame = requestAnimationFrame(flushRemoteTiles);
+    }
   }
 
   function sendStrokePreview(
