@@ -159,6 +159,11 @@
     context.clearRect(0, 0, overlay.width, overlay.height);
     context.setTransform(dpr, 0, 0, dpr, 0, 0);
 
+    // The overlay sits above the UI layer (for the eyedropper loupe), so hide
+    // its contents while the gallery is open to avoid ghost collaborator
+    // cursors/previews drawing over the gallery.
+    if (galleryOpen) return;
+
     const input = workspace?.input;
     if (tools.showRope && input?.ropeActive) {
       context.strokeStyle = "rgba(120, 200, 255, 0.6)";
@@ -1695,6 +1700,13 @@
       current.input.enabled = !galleryOpen;
       current.input.readOnly = project.readOnly;
     }
+  });
+
+  $effect(() => {
+    // Opening the gallery clears any overlay content above the UI layer;
+    // closing it redraws current remote cursors/previews and the rope guide.
+    galleryOpen;
+    untrack(() => drawOverlay());
   });
 
   $effect(() => {
