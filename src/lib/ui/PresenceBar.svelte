@@ -38,7 +38,21 @@
               ? " (you)"
               : ""} · ${user.role}`}
           >
-            {user.name.slice(0, 1).toUpperCase() || "?"}
+            <span class="avatar-initial">
+              {user.name.slice(0, 1).toUpperCase() || "?"}
+            </span>
+            {#if user.avatarURL}
+              <img
+                class="avatar-image"
+                src={user.avatarURL}
+                alt=""
+                referrerpolicy="no-referrer"
+                onerror={(event) => {
+                  const image = event.currentTarget;
+                  if (image instanceof HTMLElement) image.style.display = "none";
+                }}
+              />
+            {/if}
           </span>
         {/each}
         {#if extraUsers > 0}
@@ -94,11 +108,13 @@
   }
 
   .avatar {
+    position: relative;
     display: grid;
     place-items: center;
     width: 20px;
     height: 20px;
     margin-left: -5px;
+    overflow: hidden;
     border: 1px solid rgba(20, 20, 20, 0.9);
     border-radius: 50%;
     background-color: var(--presence-color, #79a9ff);
@@ -107,6 +123,19 @@
     font-weight: 700;
     line-height: 1;
     text-transform: none;
+  }
+
+  .avatar-initial {
+    line-height: 1;
+  }
+
+  .avatar-image {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
   }
 
   .avatar:first-child {

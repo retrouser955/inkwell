@@ -12,18 +12,6 @@ function smooth(amount: number): StabilizerSettings {
   return stabilize("smooth", amount);
 }
 
-function average(amount: number): StabilizerSettings {
-  return stabilize("average", amount);
-}
-
-function rope(amount: number): StabilizerSettings {
-  return stabilize("rope", amount);
-}
-
-function off(): StabilizerSettings {
-  return stabilize("off", 0);
-}
-
 export const BRUSH_PRESETS: BrushPreset[] = [
   // Pens
   {
@@ -52,7 +40,7 @@ export const BRUSH_PRESETS: BrushPreset[] = [
       rotateMode: "fixed",
     },
     grain: null,
-    stabilization: rope(0.4),
+    stabilization: smooth(0.2),
     strength: 0,
     blend: "normal",
   },
@@ -82,7 +70,7 @@ export const BRUSH_PRESETS: BrushPreset[] = [
       rotateMode: "fixed",
     },
     grain: null,
-    stabilization: average(0.4),
+    stabilization: smooth(0.2),
     strength: 0,
     blend: "normal",
   },
@@ -112,7 +100,7 @@ export const BRUSH_PRESETS: BrushPreset[] = [
       rotateMode: "fixed",
     },
     grain: null,
-    stabilization: rope(0.4),
+    stabilization: smooth(0.2),
     strength: 0,
     blend: "normal",
   },
@@ -180,7 +168,7 @@ export const BRUSH_PRESETS: BrushPreset[] = [
       intensity: 0.6,
       movement: "fixed",
     },
-    stabilization: smooth(0.15),
+    stabilization: smooth(0.2),
     strength: 0,
     blend: "normal",
   },
@@ -216,7 +204,7 @@ export const BRUSH_PRESETS: BrushPreset[] = [
       intensity: 0.55,
       movement: "fixed",
     },
-    stabilization: smooth(0.15),
+    stabilization: smooth(0.2),
     strength: 0,
     blend: "normal",
   },
@@ -252,7 +240,7 @@ export const BRUSH_PRESETS: BrushPreset[] = [
       intensity: 0.8,
       movement: "moving",
     },
-    stabilization: smooth(0.15),
+    stabilization: smooth(0.2),
     strength: 0,
     blend: "normal",
   },
@@ -288,7 +276,7 @@ export const BRUSH_PRESETS: BrushPreset[] = [
       intensity: 0.7,
       movement: "fixed",
     },
-    stabilization: smooth(0.15),
+    stabilization: smooth(0.2),
     strength: 0,
     blend: "normal",
   },
@@ -320,7 +308,7 @@ export const BRUSH_PRESETS: BrushPreset[] = [
       rotateMode: "fixed",
     },
     grain: null,
-    stabilization: off(),
+    stabilization: smooth(0.2),
     strength: 0,
     blend: "normal",
   },
@@ -350,7 +338,7 @@ export const BRUSH_PRESETS: BrushPreset[] = [
       rotateMode: "fixed",
     },
     grain: null,
-    stabilization: off(),
+    stabilization: smooth(0.2),
     strength: 0,
     blend: "normal",
   },
@@ -470,7 +458,7 @@ export const BRUSH_PRESETS: BrushPreset[] = [
       rotateMode: "random",
     },
     grain: null,
-    stabilization: off(),
+    stabilization: smooth(0.2),
     strength: 0,
     blend: "normal",
   },

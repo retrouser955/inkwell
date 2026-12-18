@@ -170,9 +170,10 @@ Android tablets.
 - A rope guide overlay while drawing in rope mode: a 1 px, 60% opacity line from
   the stabilized brush position to the pen, plus a dot at the pen. It lives on a
   separate overlay canvas and never touches the document or history.
-- Per-preset stabilization defaults, a per-brush override that survives brush
-  and tool switches, and persistence of every brush's override plus the
-  show-rope setting in localStorage. Alt+[ and Alt+] change the amount by 5%.
+- Every brush preset defaults to stabilization Smooth 20% (catch-up on), with
+  a per-brush override that survives brush and tool switches, and persistence
+  of every brush's override plus the show-rope setting in localStorage. Alt+[
+  and Alt+] change the amount by 5%.
 - A dev-only stabilizer self-test that feeds a noisy 240 Hz circle through every
   mode at four amounts and checks jitter reduction, catch-up accuracy, buffer
   reuse, and duplicate/NaN handling, plus an integration check that a stabilized
@@ -730,10 +731,9 @@ I had leftover opencode go credits so this was a project I created as an experim
 - Alt+[ and Alt+] adjust by 5% through `adjustStabilizationAmount`, which also
   creates an override. They are ignored while the gallery is open or focus is in
   an editable field.
-- Preset defaults: Dip Pen and Technical Pen use rope 0.4 with catch-up; Felt-tip
-  uses average 0.4; the pencil category and Charcoal use smooth 0.15; Airbrush,
-  Soft Brush, and Splatter use off; Smudge, Soft Smudge, Blur, the erasers,
-  Marker, Flat Brush, Fan Brush, and Oil Brush use smooth 0.2.
+- Every brush preset defaults to smooth 0.2 with catch-up, so a fresh install
+  and "Reset to brush default" both produce Smooth 20%; per-brush overrides
+  still take precedence when present.
 - The rope guide is a full-window `<canvas>` above the drawing canvas and below
   the UI layer, scaled by `devicePixelRatio` and redrawn only while a rope stroke
   is active. `ViewportInput` exposes `ropeActive` plus the last emitted brush
@@ -1343,7 +1343,8 @@ I had leftover opencode go credits so this was a project I created as an experim
 - Remote cursors are sent at most ~30 Hz from screen-to-document coordinates in
   the existing pointer cursor callback, stored in a non-reactive map, and drawn
   on the existing overlay canvas with names and deterministic colors. Presence
-  avatars live in the top bar; remote lock badges include the holder name.
+  avatars in the top bar use the collaborator's mapped Discord avatar URL with
+  a colored-initial fallback; remote lock badges include the holder name.
 - `project-updated` notices are sent when a cloud autosave updates
   `project.lastSavedAt` after joining; peers see a toast and clicking drawing is
   unaffected.
