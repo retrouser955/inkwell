@@ -198,6 +198,11 @@ export class BrushEngine {
 
   private canPaintActiveLayer(): boolean {
     const layer = this.document.activeLayer;
+    const guardReason = this.document.layerEditGuard?.(layer.id);
+    if (guardReason) {
+      this.onNotice(guardReason);
+      return false;
+    }
     if (layer.locked) {
       this.onNotice("Layer is locked");
       return false;

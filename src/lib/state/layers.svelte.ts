@@ -33,6 +33,9 @@ export class LayerState {
   /** Bumped whenever a cached thumbnail is redrawn. */
   thumbnailRevision = $state(0);
   readonly maxLayers = MAX_LAYERS;
+  /** Local layer metadata edits, forwarded to collaboration peers. */
+  onPropertiesChanged: ((id: string, partial: LayerProperties) => void) | null =
+    null;
 
   private document: Document | null = null;
   private unsubscribe: (() => void) | null = null;
@@ -105,7 +108,9 @@ export class LayerState {
   }
 
   updateLayer(id: string, partial: LayerProperties): boolean {
-    return this.document?.updateLayer(id, partial) ?? false;
+    const changed = this.document?.updateLayer(id, partial) ?? false;
+    if (changed) this.onPropertiesChanged?.(id, partial);
+    return changed;
   }
 
   clearLayer(id: string): boolean {
@@ -145,7 +150,10 @@ export class LayerState {
     if (base && base.id === id) {
       document.previewLayer(id, { opacity: base.opacity });
     }
-    document.updateLayer(id, { opacity: clamp01(opacity) });
+    const clamped = clamp01(opacity);
+    if (document.updateLayer(id, { opacity: clamped })) {
+      this.onPropertiesChanged?.(id, { opacity: clamped });
+    }
   }
 
   private sync(): void {

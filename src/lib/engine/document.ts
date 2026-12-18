@@ -98,6 +98,11 @@ export class Document {
   strokeClipped = false;
   strokeOpacity = 1;
   strokeErases = false;
+  /**
+   * Optional collaboration guard: returns a notice message when editing the
+   * given layer is blocked (for example, another user owns its lock).
+   */
+  layerEditGuard: ((layerId: string) => string | null) | null = null;
 
   private history: History | null = null;
   private readonly changeListeners = new Set<() => void>();
@@ -579,6 +584,23 @@ export class Document {
         () => applyLayerProperties(layer, after),
       ),
     );
+
+    this.emitChange();
+    return true;
+  }
+
+  /**
+   * Applies layer metadata from a collaborator without adding a local history
+   * entry or touching pixel dirty versions.
+   */
+  applyRemoteLayerProperties(id: string, partial: LayerProperties): boolean {
+    const layer = this.getLayer(id);
+    if (!layer) return false;
+
+    const before = readLayerProperties(layer);
+    applyLayerProperties(layer, partial);
+    const after = readLayerProperties(layer);
+    if (sameLayerProperties(before, after)) return true;
 
     this.emitChange();
     return true;

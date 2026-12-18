@@ -93,6 +93,13 @@ Android tablets.
   fetch protected thumbnails through short-lived file tokens, and viewers open
   read-only (drawing tools refuse with a toast; pan/zoom still work). Local
   projects and their autosave are unchanged.
+- Realtime collaboration rooms (Phase 3): opening a cloud project while signed
+  in joins a WebSocket room via PocketBase auth and membership checks. The top
+  bar shows live presence, remote cursors render on the overlay, the active
+  layer is shared, layer metadata changes sync to peers, per-layer edit locks
+  auto-acquire for the active layer (shown as badges in the layers panel), and
+  locked layers refuse drawing with a toast. Cloud saves notify peers with a
+  "saved changes" toast. Viewers join read-only without locks.
 - Autosave four seconds after the last change, plus saves when the window is
   hidden or unloaded, Ctrl+S, and a manual Save button.
 - A top-bar save status ("Saved", "Saving...", "Unsaved") and a Gallery button.
@@ -201,7 +208,7 @@ yarn
 yarn tauri dev
 ```
 
-### Discord sign-in (Phase 1)
+### Discord sign-in (Phase 1) and cloud projects (Phase 2)
 
 The desktop app signs in with Discord through a local PocketBase server. See
 [`server/pocketbase/README.md`](server/pocketbase/README.md) for the Discord
@@ -209,6 +216,21 @@ application setup (redirect URI `http://127.0.0.1:14210/callback`), required
 environment variables, and how to run PocketBase. The app talks to
 `http://127.0.0.1:8090` by default; set `VITE_POCKETBASE_URL` to use another
 server. Web builds stay local-only and do not offer sign-in.
+
+### Realtime rooms (Phase 3)
+
+Start the room service alongside PocketBase (see
+[`server/rooms/README.md`](server/rooms/README.md)):
+
+```sh
+cd server/rooms
+yarn install
+node index.mjs
+```
+
+It listens on `ws://127.0.0.1:8091/ws` by default and checks tokens/membership
+against `POCKETBASE_URL` (default `http://127.0.0.1:8090`). Set
+`VITE_ROOMS_URL` before building/running the app to use another room endpoint.
 
 ## Run on Android
 
@@ -1275,3 +1297,23 @@ I had leftover opencode go credits so this was a project I created as an experim
   duplicating cloud projects is left for later.
 - Viewer access blocks drawing tools in `ViewportInput.readOnly` with a toast
   while keeping wheel zoom, space-drag pan, and touch navigation available.
+- Realtime rooms live in `server/rooms/` as a small Node ESM WebSocket service
+  with its own `package.json`/lockfile, so the root Yarn setup stays untouched.
+  It validates every join by refreshing the PocketBase token and reading the
+  project record to derive the role; tokens are never accepted from a query
+  string. Room state is memory-only.
+- Lock ownership is one layer per connection: requesting a new layer lock
+  releases the previous one, conflict requests are denied without stealing the
+  lock, viewers cannot acquire locks, and disconnect releases all held locks.
+- The client auto-locks the active layer for owners/editors. `Document` gets a
+  pure `layerEditGuard` callback checked by `BrushEngine.begin` (using the
+  existing notice toast path) and `applyRemoteLayerProperties` for metadata
+  updates without local history entries. `LayerState` forwards only local UI
+  metadata edits to peers; remote edits bypass that path to avoid echo loops.
+- Remote cursors are sent at most ~30 Hz from screen-to-document coordinates in
+  the existing pointer cursor callback, stored in a non-reactive map, and drawn
+  on the existing overlay canvas with names and deterministic colors. Presence
+  avatars live in the top bar; remote lock badges include the holder name.
+- `project-updated` notices are sent when a cloud autosave updates
+  `project.lastSavedAt` after joining; peers see a toast and clicking drawing is
+  unaffected. Full tile/pixel sync and live stroke previews remain Phase 4.

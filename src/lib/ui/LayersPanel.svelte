@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { BlendMode } from "$lib/engine/layer";
+  import { collab } from "$lib/state/collab.svelte";
   import { importChoice } from "$lib/state/importChoice.svelte";
   import { layers, type LayerInfo } from "$lib/state/layers.svelte";
   import { tools } from "$lib/state/tools.svelte";
@@ -30,6 +31,9 @@
   >;
 
   const displayLayers = $derived([...layers.layers].reverse());
+  const lockByLayer = $derived(
+    new Map(collab.locks.map((lock) => [lock.layerId, lock])),
+  );
   const activeLayer = $derived(layers.activeLayer);
   const opacityPercent = $derived(
     Math.round((activeLayer?.opacity ?? 1) * 100),
@@ -538,6 +542,7 @@
   <div class="layer-list">
     <div class="list-content" bind:this={contentElement}>
       {#each displayLayers as layer (layer.id)}
+        {@const remoteLock = lockByLayer.get(layer.id)}
         <div
           class="layer-row"
           class:active={layer.id === layers.activeLayerId}
@@ -578,6 +583,25 @@
             {/if}
 
             <span class="badges">
+              {#if remoteLock}
+                <span
+                  class="badge remote-lock"
+                  class:mine={remoteLock.connectionId === collab.connectionId}
+                  title={remoteLock.connectionId === collab.connectionId
+                    ? "You are editing this layer"
+                    : `${remoteLock.userName} is editing this layer`}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <rect x="5" y="11" width="14" height="9" rx="2"></rect>
+                    <path d="M8 11V8a4 4 0 0 1 8 0v3"></path>
+                  </svg>
+                  <span class="remote-lock-name">
+                    {remoteLock.connectionId === collab.connectionId
+                      ? "You"
+                      : remoteLock.userName}
+                  </span>
+                </span>
+              {/if}
               {#if layer.locked}
                 <span class="badge" title="Locked">
                   <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -1068,6 +1092,32 @@
     font-size: 11px;
     font-weight: 700;
     line-height: 1;
+  }
+
+  .badge.remote-lock {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    width: auto;
+    max-width: 96px;
+    padding: 1px 5px;
+    border: 1px solid rgba(255, 205, 120, 0.32);
+    border-radius: 999px;
+    color: rgba(255, 205, 120, 0.9);
+    font-size: 9px;
+    letter-spacing: 0.02em;
+    line-height: 1.25;
+  }
+
+  .badge.remote-lock.mine {
+    border-color: rgba(143, 182, 255, 0.32);
+    color: rgba(143, 182, 255, 0.9);
+  }
+
+  .remote-lock-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .row-button {

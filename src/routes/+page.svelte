@@ -5,6 +5,8 @@
     loadCloudProject,
   } from "$lib/cloud/projects";
   import type { CloudRole } from "$lib/cloud/projects";
+  import { presenceColor } from "$lib/collab/protocol";
+  import { collab } from "$lib/state/collab.svelte";
   import { BrushEngine } from "$lib/engine/brush";
   import { getBrushPreset } from "$lib/engine/brushes/presets";
   import { Document, MAX_LAYERS } from "$lib/engine/document";
@@ -77,6 +79,12 @@
     visible: false,
   });
 
+  const collabCursorPoint = { docX: 0, docY: 0 };
+  let lastCollabCursorSentAt = 0;
+  let collabCursorVisible = false;
+  let lastCollabSaveNotice = "";
+  let collabSaveKey = "";
+
   interface Workspace {
     document: Document;
     viewport: Viewport;
@@ -142,6 +150,44 @@
     }
 
     const current = workspace;
+    if (current && collab.connected) {
+      const matrix = current.viewport.matrix;
+      for (const [connectionId, point] of collab.cursors) {
+        const user = collab.users.find(
+          (entry) => entry.connectionId === connectionId,
+        );
+        const color = presenceColor(user?.userId ?? connectionId);
+        const sx =
+          matrix.a * point.docX + matrix.c * point.docY + matrix.e;
+        const sy =
+          matrix.b * point.docX + matrix.d * point.docY + matrix.f;
+
+        context.save();
+        context.fillStyle = color;
+        context.strokeStyle = "rgba(0, 0, 0, 0.65)";
+        context.lineWidth = 1;
+        context.beginPath();
+        context.moveTo(sx, sy);
+        context.lineTo(sx + 11, sy + 4);
+        context.lineTo(sx + 4, sy + 11);
+        context.closePath();
+        context.fill();
+        context.stroke();
+
+        const label = user?.name || "Collaborator";
+        context.font = "600 11px Inter, 'Segoe UI', system-ui, sans-serif";
+        const textWidth = context.measureText(label).width;
+        const labelX = sx + 12;
+        const labelY = sy + 14;
+        context.fillStyle = "rgba(18, 18, 18, 0.86)";
+        context.fillRect(labelX, labelY, textWidth + 12, 18);
+        context.fillStyle = color;
+        context.textBaseline = "middle";
+        context.fillText(label, labelX + 6, labelY + 9.5);
+        context.restore();
+      }
+    }
+
     if (loupeActive && current) {
       current.eyedropper.drawLoupe(
         context,
@@ -180,6 +226,24 @@
     cursor.screenX = screenX;
     cursor.screenY = screenY;
     cursor.visible = visible;
+
+    const current = workspace;
+    if (!current || !collab.connected) return;
+
+    if (!visible) {
+      if (collabCursorVisible) {
+        collabCursorVisible = false;
+        collab.sendCursor(null, null);
+      }
+      return;
+    }
+
+    const now = performance.now();
+    if (collabCursorVisible && now - lastCollabCursorSentAt < 33) return;
+    lastCollabCursorSentAt = now;
+    collabCursorVisible = true;
+    current.viewport.screenToDoc(screenX, screenY, collabCursorPoint);
+    collab.sendCursor(collabCursorPoint.docX, collabCursorPoint.docY);
   };
 
   /** Tears down the current document, renderer, input, and project tracking. */
@@ -290,6 +354,7 @@
       () => {
         renderer.markDirty();
         viewportZoom = viewport.zoom;
+        drawOverlay();
       },
       drawOverlay,
     );
@@ -333,6 +398,7 @@
     };
     input.onHoldToPick = () => tools.selectEyedropper();
     input.onReadOnly = () => showToast("Viewer access is read-only");
+    inkDocument.layerEditGuard = (layerId) => collab.lockReason(layerId);
     hasSelection = !inkDocument.selection.isEmpty();
 
     untrack(() => {
@@ -1358,6 +1424,86 @@
 
   $effect(() => {
     void auth.init();
+  });
+
+  $effect(() => {
+    layers.onPropertiesChanged = (id, partial) => {
+      collab.sendLayerMeta(id, partial);
+    };
+    collab.onCursor = () => drawOverlay();
+    collab.onLayerMeta = (layerId, changes) => {
+      workspace?.document.applyRemoteLayerProperties(layerId, changes);
+    };
+    collab.onProjectUpdated = (info) => {
+      showToast(`${info.name} saved changes`);
+    };
+    collab.onLockDenied = (message) => showToast(message);
+
+    return () => {
+      layers.onPropertiesChanged = null;
+      collab.onCursor = null;
+      collab.onLayerMeta = null;
+      collab.onProjectUpdated = null;
+      collab.onLockDenied = null;
+    };
+  });
+
+  $effect(() => {
+    const cloud = project.cloud;
+    const projectId = project.currentId;
+    const token = auth.token;
+    const userId = auth.user?.id ?? "";
+    const signedIn = auth.status === "signedIn";
+
+    if (!cloud || !projectId || !signedIn || !token || !userId) {
+      collabCursorVisible = false;
+      collab.disconnect();
+      return;
+    }
+
+    collab.connect(projectId, token, userId);
+  });
+
+  $effect(() => {
+    const connected = collab.connected;
+    const connectionId = collab.connectionId;
+    const layerId = layers.activeLayerId;
+    const role = collab.role;
+    const readOnly = project.readOnly;
+
+    if (!connected || !connectionId || layerId === "") return;
+
+    collab.sendActiveLayer(layerId);
+    if (role === "viewer" || readOnly) {
+      collab.releaseLayerLock();
+    } else {
+      collab.requestLayerLock(layerId);
+    }
+  });
+
+  $effect(() => {
+    const connected = collab.connected;
+    const sessionKey = connected
+      ? `${collab.projectId}:${collab.connectionId}`
+      : "";
+    const cloud = project.cloud;
+    const currentProjectId = project.currentId;
+    const savedAt = project.lastSavedAt ?? "";
+
+    if (!connected || !cloud || collab.projectId !== currentProjectId) {
+      collabSaveKey = "";
+      return;
+    }
+
+    if (collabSaveKey !== sessionKey) {
+      collabSaveKey = sessionKey;
+      lastCollabSaveNotice = savedAt;
+      return;
+    }
+
+    if (savedAt === "" || savedAt === lastCollabSaveNotice) return;
+    lastCollabSaveNotice = savedAt;
+    untrack(() => collab.notifyProjectUpdated());
   });
 
   $effect(() => {

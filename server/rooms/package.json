@@ -1,0 +1,13 @@
+{
+  "name": "inkwell-rooms",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Inkwell realtime collaboration room service",
+  "scripts": {
+    "start": "node index.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

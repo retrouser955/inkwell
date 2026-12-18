@@ -10,6 +10,7 @@
   import ColorPanel from "./ColorPanel.svelte";
   import ExportMenu from "./ExportMenu.svelte";
   import LayersPanel from "./LayersPanel.svelte";
+  import PresenceBar from "./PresenceBar.svelte";
   import StabilizationPopover from "./StabilizationPopover.svelte";
   import type { StabilizerMode } from "$lib/engine/stabilizer";
 
@@ -552,6 +553,8 @@
   >
     Gallery
   </button>
+
+  <PresenceBar />
 
   <AccountMenu {onNotice} />
 
