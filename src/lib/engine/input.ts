@@ -82,6 +82,10 @@ export class ViewportInput {
   barrelButtonPicks = false;
   /** Switches the active tool to the eyedropper for a hold/barrel press. */
   onHoldToPick: (() => void) | null = null;
+  /** True for read-only cloud viewers: only pan, zoom, and touch nav work. */
+  readOnly = false;
+  /** Called when a read-only viewer tries to use a drawing tool. */
+  onReadOnly: (() => void) | null = null;
 
   /** Rope visual state, read by the UI overlay while a rope stroke is active. */
   ropeActive = false;
@@ -188,6 +192,24 @@ export class ViewportInput {
 
   private readonly onPointerDown = (event: PointerEvent) => {
     this.updateCursor(event);
+
+    if (this.readOnly) {
+      if (
+        (event.pointerType === "pen" || event.pointerType === "mouse") &&
+        event.button === 0 &&
+        this.spaceDown
+      ) {
+        this.beginPan(event);
+        return;
+      }
+      if (event.pointerType === "touch" && this.activePenPointers.size === 0) {
+        this.trackTouchPointer(event);
+        return;
+      }
+      event.preventDefault();
+      this.onReadOnly?.();
+      return;
+    }
 
     if (
       event.pointerType === "pen" &&

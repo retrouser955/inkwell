@@ -1,6 +1,8 @@
+import { saveCloudProject } from "$lib/cloud/projects";
 import type { Document } from "$lib/engine/document";
 import { saveProject } from "$lib/storage/projects";
 import type { ProjectMeta } from "$lib/storage/projects";
+import { auth } from "./auth.svelte";
 
 const AUTOSAVE_DELAY_MS = 4000;
 
@@ -16,6 +18,8 @@ export class ProjectState {
   saving = $state(false);
   lastSavedAt = $state<string | null>(null);
   error = $state("");
+  cloud = $state(false);
+  readOnly = $state(false);
 
   private document: Document | null = null;
   private createdAt = "";
@@ -44,6 +48,18 @@ export class ProjectState {
   /** Starts tracking a document that already exists on disk. */
   attachLoaded(document: Document, meta: ProjectMeta): void {
     this.attach(document, meta);
+    this.lastSavedAt = meta.modifiedAt;
+  }
+
+  /** Starts tracking a PocketBase cloud project (viewers are read-only). */
+  attachCloud(
+    document: Document,
+    meta: ProjectMeta,
+    readOnly: boolean,
+  ): void {
+    this.attach(document, meta);
+    this.cloud = true;
+    this.readOnly = readOnly;
     this.lastSavedAt = meta.modifiedAt;
   }
 
@@ -102,6 +118,8 @@ export class ProjectState {
     this.dirty = false;
     this.saving = false;
     this.error = "";
+    this.cloud = false;
+    this.readOnly = false;
     this.markIdle();
   }
 
@@ -150,7 +168,13 @@ export class ProjectState {
     let saved = false;
 
     try {
-      const meta = await saveProject(document, { id, name, createdAt });
+      const meta = this.cloud
+        ? await saveCloudProject(
+            document,
+            { id, name, createdAt },
+            auth.token,
+          )
+        : await saveProject(document, { id, name, createdAt });
       if (this.session !== session) return false;
 
       this.lastSavedAt = meta.modifiedAt;
@@ -215,6 +239,8 @@ export class ProjectState {
     this.saving = false;
     this.lastSavedAt = null;
     this.error = "";
+    this.cloud = false;
+    this.readOnly = false;
     this.changeVersion = 0;
     this.queued = false;
 

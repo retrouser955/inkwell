@@ -52,8 +52,8 @@ export function pocketBaseUrl(): string {
 }
 
 export async function getDiscordProvider(): Promise<DiscordAuthProvider> {
-  const data = await requestJson(
-    `${pocketBaseUrl()}/api/collections/${AUTH_COLLECTION}/auth-methods`,
+  const data = await pocketBaseJson(
+    `/api/collections/${AUTH_COLLECTION}/auth-methods`,
     { method: "GET", headers: { Accept: "application/json" } },
   );
 
@@ -99,8 +99,8 @@ export async function exchangeDiscordCode(
   codeVerifier: string,
   redirectURL: string,
 ): Promise<AuthSession> {
-  const data = await requestJson(
-    `${pocketBaseUrl()}/api/collections/${AUTH_COLLECTION}/auth-with-oauth2`,
+  const data = await pocketBaseJson(
+    `/api/collections/${AUTH_COLLECTION}/auth-with-oauth2`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
@@ -118,8 +118,8 @@ export async function exchangeDiscordCode(
 export async function refreshPocketBaseSession(
   token: string,
 ): Promise<AuthSession> {
-  const data = await requestJson(
-    `${pocketBaseUrl()}/api/collections/${AUTH_COLLECTION}/auth-refresh`,
+  const data = await pocketBaseJson(
+    `/api/collections/${AUTH_COLLECTION}/auth-refresh`,
     {
       method: "POST",
       headers: { Authorization: token, Accept: "application/json" },
@@ -128,18 +128,27 @@ export async function refreshPocketBaseSession(
   return parseSession(data);
 }
 
-async function requestJson(
-  url: string,
-  init: RequestInit,
-): Promise<unknown> {
-  let response: Response;
+export async function pocketBaseFetch(
+  path: string,
+  init: RequestInit = {},
+): Promise<Response> {
+  const url = /^https?:\/\//i.test(path)
+    ? path
+    : `${pocketBaseUrl()}${path}`;
   try {
-    response = await fetch(url, init);
+    return await fetch(url, init);
   } catch {
     throw new Error(
       `Could not reach PocketBase at ${pocketBaseUrl()}. Is the server running?`,
     );
   }
+}
+
+export async function pocketBaseJson(
+  path: string,
+  init: RequestInit = {},
+): Promise<unknown> {
+  const response = await pocketBaseFetch(path, init);
 
   const text = await response.text();
   let data: unknown = null;

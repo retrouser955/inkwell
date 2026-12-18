@@ -86,6 +86,13 @@ Android tablets.
   `127.0.0.1:14210`, cached sessions refreshed on launch, and a PocketBase
   migration that configures the `users` collection for Discord OAuth2 only.
   Cloud project storage and collaboration use this account in later phases.
+- Cloud projects (Phase 2): the gallery has Local and Cloud tabs. Signed-in
+  users can create cloud projects, open them, rename/delete their own, share
+  with editor or viewer invite codes, and join a project with a code. Cloud
+  projects autosave their `.inkwell` snapshot and thumbnail to PocketBase,
+  fetch protected thumbnails through short-lived file tokens, and viewers open
+  read-only (drawing tools refuse with a toast; pan/zoom still work). Local
+  projects and their autosave are unchanged.
 - Autosave four seconds after the last change, plus saves when the window is
   hidden or unloaded, Ctrl+S, and a manual Save button.
 - A top-bar save status ("Saved", "Saving...", "Unsaved") and a Gallery button.
@@ -1245,3 +1252,26 @@ I had leftover opencode go credits so this was a project I created as an experim
 - The account menu is a self-contained top-bar component. Web builds show a
   desktop-only hint instead of attempting sign-in, so the browser build remains
   entirely local.
+- Cloud projects are Phase 2: `projects` stores metadata, owner, editor
+  `members`, `viewers`, and protected snapshot/thumbnail files; `project_invites`
+  stores owner-managed role codes. API rules allow owners and editors to update
+  project content, owners alone to manage membership/delete, and viewers to
+  read only.
+- A PocketBase hook on project updates restores the original owner/members/
+  viewers when the requester is not the owner, so editors cannot escalate their
+  access through the record API.
+- Invite codes are created by the owner in the Share dialog and redeemed through
+  the authenticated `POST /api/inkwell/redeem-invite` hook route, which appends
+  the user to `members` or `viewers`. Codes stay reusable until revoked.
+- Signed-in users can view other users' profile records so project members can
+  be expanded; email visibility remains false and auth fields stay hidden. The
+  users create rule is tightened to `@request.context = "oauth2"`.
+- Cloud thumbnails and snapshots are protected files fetched with a short-lived
+  `/api/files/token` token. The gallery stores only blob URLs for display and
+  revokes them on refresh/unmount like local thumbnails.
+- `ProjectState` gains cloud/readOnly flags. `attachCloud` routes autosave to
+  `saveCloudProject`; local projects still use the existing filesystem/IndexedDB
+  adapters. Cloud project cards support rename, share/people, and delete;
+  duplicating cloud projects is left for later.
+- Viewer access blocks drawing tools in `ViewportInput.readOnly` with a toast
+  while keeping wheel zoom, space-drag pan, and touch navigation available.

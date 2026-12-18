@@ -1,5 +1,10 @@
 <script lang="ts">
   import { untrack } from "svelte";
+  import {
+    createCloudProject as createCloudProjectOnServer,
+    loadCloudProject,
+  } from "$lib/cloud/projects";
+  import type { CloudRole } from "$lib/cloud/projects";
   import { BrushEngine } from "$lib/engine/brush";
   import { getBrushPreset } from "$lib/engine/brushes/presets";
   import { Document, MAX_LAYERS } from "$lib/engine/document";
@@ -210,6 +215,7 @@
     canvas: HTMLCanvasElement,
     inkDocument: Document,
     meta: ProjectMeta | null,
+    cloudRole: CloudRole | null = null,
   ) => {
     if (workspace?.document.floatingSelection) {
       workspace.document.commitTransform();
@@ -326,11 +332,17 @@
       },
     };
     input.onHoldToPick = () => tools.selectEyedropper();
+    input.onReadOnly = () => showToast("Viewer access is read-only");
     hasSelection = !inkDocument.selection.isEmpty();
 
     untrack(() => {
-      if (meta) project.attachLoaded(inkDocument, meta);
-      else project.attachNew(inkDocument);
+      if (meta && cloudRole) {
+        project.attachCloud(inkDocument, meta, cloudRole === "viewer");
+      } else if (meta) {
+        project.attachLoaded(inkDocument, meta);
+      } else {
+        project.attachNew(inkDocument);
+      }
     });
 
     brushEngine = brush;
@@ -482,6 +494,63 @@
     project.setName(name);
     project.touch();
     void project.saveNow();
+    showToast(`Created ${name}`);
+  };
+
+  const openCloudGalleryProject = async (id: string): Promise<void> => {
+    const saved = await project.flush();
+    if (!saved) {
+      throw new Error(
+        project.error || "Could not save the current project.",
+      );
+    }
+    await flushReferenceSave(project.currentId);
+
+    const canvas = canvasElement;
+    if (!canvas) throw new Error("The canvas is not ready.");
+
+    const loaded = await loadCloudProject(
+      id,
+      auth.token,
+      auth.user?.id ?? "",
+    );
+    const savedReferences = await readProjectReferences(id);
+    mountWorkspace(canvas, loaded.doc, loaded.meta, loaded.role);
+    await references.restore(savedReferences);
+    showToast(`Opened ${loaded.meta.name}`);
+  };
+
+  const createCloudGalleryProject = async (
+    name: string,
+    width: number,
+    height: number,
+  ): Promise<void> => {
+    const saved = await project.flush();
+    if (!saved) {
+      throw new Error(
+        project.error || "Could not save the current project.",
+      );
+    }
+    await flushReferenceSave(project.currentId);
+
+    const canvas = canvasElement;
+    if (!canvas) throw new Error("The canvas is not ready.");
+
+    const inkDocument = new Document(width, height);
+    let meta: ProjectMeta;
+    try {
+      meta = await createCloudProjectOnServer(
+        inkDocument,
+        { name, width, height },
+        auth.token,
+        auth.user?.id ?? "",
+      );
+    } catch (error) {
+      inkDocument.dispose();
+      throw error;
+    }
+
+    mountWorkspace(canvas, inkDocument, meta, "owner");
     showToast(`Created ${name}`);
   };
 
@@ -1245,7 +1314,10 @@
 
   $effect(() => {
     const current = workspace;
-    if (current) current.input.enabled = !galleryOpen;
+    if (current) {
+      current.input.enabled = !galleryOpen;
+      current.input.readOnly = project.readOnly;
+    }
   });
 
   $effect(() => {
@@ -1444,6 +1516,8 @@
         }}
         onOpenProject={openGalleryProject}
         onCreateProject={createGalleryProject}
+        onOpenCloudProject={openCloudGalleryProject}
+        onCreateCloudProject={createCloudGalleryProject}
         onCurrentDeleted={handleCurrentProjectDeleted}
         onImportProject={importGalleryProject}
       />

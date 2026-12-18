@@ -1,4 +1,19 @@
 <script lang="ts">
+  import {
+    createProjectInvite,
+    deleteCloudProject,
+    deleteProjectInvite,
+    listCloudProjects,
+    listProjectInvites,
+    redeemProjectInvite,
+    renameCloudProject,
+    type CloudInvite,
+    type CloudInviteRole,
+    type CloudPerson,
+    type CloudProjectSummary,
+    type CloudRole,
+  } from "$lib/cloud/projects";
+  import { auth } from "$lib/state/auth.svelte";
   import { project } from "$lib/state/project.svelte";
   import {
     deleteProject,
@@ -17,6 +32,12 @@
       width: number,
       height: number,
     ) => Promise<void>;
+    onOpenCloudProject: (id: string) => Promise<void>;
+    onCreateCloudProject: (
+      name: string,
+      width: number,
+      height: number,
+    ) => Promise<void>;
     onCurrentDeleted: () => void;
     onImportProject: () => Promise<boolean>;
   }
@@ -25,6 +46,8 @@
     onClose,
     onOpenProject,
     onCreateProject,
+    onOpenCloudProject,
+    onCreateCloudProject,
     onCurrentDeleted,
     onImportProject,
   }: Props = $props();
@@ -37,16 +60,34 @@
   ] as const;
 
   type PresetId = (typeof PRESETS)[number]["id"] | "custom";
-  type Dialog = "none" | "new" | "rename" | "delete" | "error";
+  type Dialog =
+    | "none"
+    | "new"
+    | "rename"
+    | "delete"
+    | "join"
+    | "share"
+    | "error";
+  type GalleryTab = "local" | "cloud";
 
   interface GalleryItem {
     project: ProjectSummary;
     thumbnailUrl: string | null;
   }
 
+  interface CloudGalleryItem {
+    project: CloudProjectSummary;
+    thumbnailUrl: string | null;
+  }
+
+  let tab = $state<GalleryTab>("local");
   let items = $state.raw<GalleryItem[]>([]);
   let loading = $state(true);
   let listError = $state("");
+  let cloudItems = $state.raw<CloudGalleryItem[]>([]);
+  let cloudLoading = $state(false);
+  let cloudError = $state("");
+  let cloudNotice = $state("");
   let openingId = $state<string | null>(null);
   let creating = $state(false);
   let importing = $state(false);
@@ -55,11 +96,26 @@
 
   let dialog = $state<Dialog>("none");
   let dialogMessage = $state("");
+  let newCloud = $state(false);
   let renameTarget = $state<ProjectSummary | null>(null);
+  let renameCloud = $state(false);
   let renameName = $state("");
   let renameBusy = $state(false);
   let deleteTarget = $state<ProjectSummary | null>(null);
+  let deleteCloud = $state(false);
   let deleteBusy = $state(false);
+
+  let joinCode = $state("");
+  let joinError = $state("");
+  let joinBusy = $state(false);
+
+  let shareTarget = $state<CloudProjectSummary | null>(null);
+  let shareInvites = $state.raw<CloudInvite[]>([]);
+  let shareError = $state("");
+  let shareBusy = $state(false);
+  let inviteRole = $state<CloudInviteRole>("editor");
+  let lastInviteCode = $state("");
+  let copiedCode = $state("");
 
   let newName = $state("Untitled");
   let presetId = $state<PresetId>("2048");
@@ -92,7 +148,10 @@
   const canCreate = $derived(
     dimensionsValid && !creating && newName.trim().length > 0,
   );
-  const recentId = $derived(items.length > 0 ? items[0].project.id : "");
+  const activeItems = $derived(tab === "cloud" ? cloudItems : items);
+  const recentId = $derived(
+    activeItems.length > 0 ? activeItems[0].project.id : "",
+  );
   const busy = $derived(
     openingId !== null || creating || importing,
   );
@@ -104,7 +163,26 @@
     return () => {
       alive = false;
       revokeThumbnails();
+      revokeCloudThumbnails();
     };
+  });
+
+  $effect(() => {
+    const status = auth.status;
+    const token = auth.token;
+    const userId = auth.user?.id ?? "";
+
+    if (tab !== "cloud") return;
+
+    if (status !== "signedIn" || !token || !userId) {
+      revokeCloudThumbnails();
+      cloudItems = [];
+      cloudLoading = false;
+      cloudError = "";
+      return;
+    }
+
+    void refreshCloud(token, userId);
   });
 
   $effect(() => {
@@ -119,7 +197,15 @@
         menuId = null;
         return;
       }
-      if (openingId === null && !creating && !importing) onClose();
+      if (
+        openingId === null &&
+        !creating &&
+        !importing &&
+        !joinBusy &&
+        !shareBusy
+      ) {
+        onClose();
+      }
     };
 
     window.addEventListener("keydown", onKeyDown);
@@ -134,21 +220,7 @@
       const next = await listProjects();
       if (!alive) return;
 
-      const built: GalleryItem[] = [];
-      for (const project of next) {
-        let thumbnailUrl: string | null = null;
-
-        if (project.thumbnail) {
-          const copy = new Uint8Array(project.thumbnail.byteLength);
-          copy.set(project.thumbnail);
-          thumbnailUrl = URL.createObjectURL(
-            new Blob([copy], { type: "image/png" }),
-          );
-        }
-
-        built.push({ project, thumbnailUrl });
-      }
-
+      const built = toGalleryItems(next);
       revokeThumbnails();
       items = built;
     } catch (error) {
@@ -158,8 +230,62 @@
     }
   }
 
+  async function refreshCloud(token: string, userId: string): Promise<void> {
+    cloudLoading = true;
+    cloudError = "";
+
+    try {
+      const next = await listCloudProjects(token, userId);
+      if (!alive || auth.token !== token) return;
+
+      const built: CloudGalleryItem[] = [];
+      for (const project of next) {
+        let thumbnailUrl: string | null = null;
+        if (project.thumbnail) {
+          const copy = new Uint8Array(project.thumbnail.byteLength);
+          copy.set(project.thumbnail);
+          thumbnailUrl = URL.createObjectURL(
+            new Blob([copy], { type: "image/png" }),
+          );
+        }
+        built.push({ project, thumbnailUrl });
+      }
+
+      revokeCloudThumbnails();
+      cloudItems = built;
+    } catch (error) {
+      if (alive) cloudError = messageOf(error);
+    } finally {
+      if (alive) cloudLoading = false;
+    }
+  }
+
+  function toGalleryItems(projects: ProjectSummary[]): GalleryItem[] {
+    const built: GalleryItem[] = [];
+    for (const project of projects) {
+      let thumbnailUrl: string | null = null;
+
+      if (project.thumbnail) {
+        const copy = new Uint8Array(project.thumbnail.byteLength);
+        copy.set(project.thumbnail);
+        thumbnailUrl = URL.createObjectURL(
+          new Blob([copy], { type: "image/png" }),
+        );
+      }
+
+      built.push({ project, thumbnailUrl });
+    }
+    return built;
+  }
+
   function revokeThumbnails(): void {
     for (const item of items) {
+      if (item.thumbnailUrl) URL.revokeObjectURL(item.thumbnailUrl);
+    }
+  }
+
+  function revokeCloudThumbnails(): void {
+    for (const item of cloudItems) {
       if (item.thumbnailUrl) URL.revokeObjectURL(item.thumbnailUrl);
     }
   }
@@ -182,7 +308,32 @@
     }
   }
 
-  function openNewDialog(): void {
+  async function openCloudProject(item: CloudProjectSummary): Promise<void> {
+    if (busy) return;
+
+    menuId = null;
+    openingId = item.id;
+
+    try {
+      await onOpenCloudProject(item.id);
+      openingId = null;
+      onClose();
+    } catch (error) {
+      dialogMessage = messageOf(error);
+      dialog = "error";
+    } finally {
+      openingId = null;
+    }
+  }
+
+  function selectTab(next: GalleryTab): void {
+    tab = next;
+    menuId = null;
+    cloudNotice = "";
+  }
+
+  function openNewDialog(cloud = false): void {
+    newCloud = cloud;
     newName = "Untitled";
     presetId = "2048";
     customWidth = "2048";
@@ -195,11 +346,11 @@
 
     creating = true;
     try {
-      await onCreateProject(
-        newName.trim(),
-        newWidth,
-        newHeight,
-      );
+      if (newCloud) {
+        await onCreateCloudProject(newName.trim(), newWidth, newHeight);
+      } else {
+        await onCreateProject(newName.trim(), newWidth, newHeight);
+      }
       creating = false;
       onClose();
     } catch (error) {
@@ -209,9 +360,10 @@
     }
   }
 
-  function openRenameDialog(item: ProjectSummary): void {
+  function openRenameDialog(item: ProjectSummary, cloud = false): void {
     menuId = null;
     renameTarget = item;
+    renameCloud = cloud;
     renameName = item.name;
     dialog = "rename";
   }
@@ -232,12 +384,20 @@
         }
       }
 
-      await renameProject(target.id, name);
+      if (renameCloud) {
+        await renameCloudProject(target.id, name, auth.token);
+      } else {
+        await renameProject(target.id, name);
+      }
       if (target.id === project.currentId) project.setName(name);
 
       dialog = "none";
       renameTarget = null;
-      await refresh();
+      if (renameCloud) {
+        await refreshCloud(auth.token, auth.user?.id ?? "");
+      } else {
+        await refresh();
+      }
     } catch (error) {
       dialogMessage = messageOf(error);
       dialog = "error";
@@ -268,9 +428,10 @@
     }
   }
 
-  function openDeleteDialog(item: ProjectSummary): void {
+  function openDeleteDialog(item: ProjectSummary, cloud = false): void {
     menuId = null;
     deleteTarget = item;
+    deleteCloud = cloud;
     dialog = "delete";
   }
 
@@ -291,12 +452,20 @@
         }
       }
 
-      await deleteProject(target.id);
+      if (deleteCloud) {
+        await deleteCloudProject(target.id, auth.token);
+      } else {
+        await deleteProject(target.id);
+      }
       if (deletingCurrent) onCurrentDeleted();
 
       dialog = "none";
       deleteTarget = null;
-      await refresh();
+      if (deleteCloud) {
+        await refreshCloud(auth.token, auth.user?.id ?? "");
+      } else {
+        await refresh();
+      }
     } catch (error) {
       dialogMessage = messageOf(error);
       dialog = "error";
@@ -306,10 +475,20 @@
   }
 
   function closeDialog(): void {
-    if (renameBusy || deleteBusy || creating) return;
+    if (renameBusy || deleteBusy || creating || joinBusy || shareBusy) {
+      return;
+    }
     dialog = "none";
     renameTarget = null;
     deleteTarget = null;
+    newCloud = false;
+    shareTarget = null;
+    shareInvites = [];
+    shareError = "";
+    lastInviteCode = "";
+    copiedCode = "";
+    joinCode = "";
+    joinError = "";
   }
 
   async function importProject(): Promise<void> {
@@ -325,6 +504,126 @@
     } finally {
       importing = false;
     }
+  }
+
+  function openJoinDialog(): void {
+    joinCode = "";
+    joinError = "";
+    dialog = "join";
+  }
+
+  async function joinProject(): Promise<void> {
+    const code = joinCode.trim();
+    if (code.length === 0 || joinBusy) return;
+
+    joinBusy = true;
+    joinError = "";
+    try {
+      const result = await redeemProjectInvite(code, auth.token);
+      joinBusy = false;
+      dialog = "none";
+      joinCode = "";
+      cloudNotice = `Joined ${result.name}`;
+      await refreshCloud(auth.token, auth.user?.id ?? "");
+    } catch (error) {
+      joinBusy = false;
+      joinError = messageOf(error);
+    }
+  }
+
+  function openShareDialog(item: CloudProjectSummary): void {
+    menuId = null;
+    shareTarget = item;
+    shareInvites = [];
+    shareError = "";
+    lastInviteCode = "";
+    copiedCode = "";
+    inviteRole = "editor";
+    dialog = "share";
+    if (item.role === "owner") void loadShareInvites();
+  }
+
+  async function loadShareInvites(): Promise<void> {
+    const target = shareTarget;
+    if (!target) return;
+
+    shareBusy = true;
+    shareError = "";
+    try {
+      const invites = await listProjectInvites(target.id, auth.token);
+      if (shareTarget?.id === target.id) shareInvites = invites;
+    } catch (error) {
+      if (shareTarget?.id === target.id) shareError = messageOf(error);
+    } finally {
+      shareBusy = false;
+    }
+  }
+
+  async function createInvite(): Promise<void> {
+    const target = shareTarget;
+    if (!target || shareBusy) return;
+
+    shareBusy = true;
+    shareError = "";
+    copiedCode = "";
+    try {
+      const invite = await createProjectInvite(
+        target.id,
+        inviteRole,
+        auth.token,
+      );
+      if (shareTarget?.id === target.id) {
+        shareInvites = [
+          invite,
+          ...shareInvites.filter((entry) => entry.id !== invite.id),
+        ];
+        lastInviteCode = invite.code;
+      }
+    } catch (error) {
+      shareError = messageOf(error);
+    } finally {
+      shareBusy = false;
+    }
+  }
+
+  async function revokeInvite(invite: CloudInvite): Promise<void> {
+    if (shareBusy) return;
+
+    shareBusy = true;
+    shareError = "";
+    try {
+      await deleteProjectInvite(invite.id, auth.token);
+      shareInvites = shareInvites.filter((entry) => entry.id !== invite.id);
+      if (lastInviteCode === invite.code) lastInviteCode = "";
+      if (copiedCode === invite.code) copiedCode = "";
+    } catch (error) {
+      shareError = messageOf(error);
+    } finally {
+      shareBusy = false;
+    }
+  }
+
+  async function copyInviteCode(code: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(code);
+      copiedCode = code;
+    } catch {
+      shareError = "Could not copy the code. Select it and copy manually.";
+    }
+  }
+
+  function roleLabel(role: CloudRole): string {
+    if (role === "owner") return "Owner";
+    if (role === "viewer") return "Viewer";
+    return "Editor";
+  }
+
+  function personName(person: CloudPerson): string {
+    return (
+      person.name ||
+      (person.username ? `@${person.username}` : "") ||
+      person.id
+    );
   }
 
   function formatBytes(bytes: number): string {
@@ -361,24 +660,46 @@
         <div>
           <h1>Projects</h1>
           <p class="subtitle">
-            {#if loading}
-              Loading…
+            {#if tab === "local"}
+              {#if loading}
+                Loading…
+              {:else}
+                {items.length}
+                {items.length === 1 ? "project" : "projects"}
+              {/if}
+            {:else if auth.status === "signedIn"}
+              {#if cloudLoading}
+                Loading…
+              {:else}
+                {cloudItems.length}
+                {cloudItems.length === 1 ? "cloud project" : "cloud projects"}
+              {/if}
             {:else}
-              {items.length}
-              {items.length === 1 ? "project" : "projects"}
+              Cloud projects
             {/if}
           </p>
         </div>
       </div>
       <div class="header-actions">
-        <button
-          type="button"
-          class="header-button"
-          disabled={busy}
-          onclick={() => void importProject()}
-        >
-          Import
-        </button>
+        {#if tab === "local"}
+          <button
+            type="button"
+            class="header-button"
+            disabled={busy}
+            onclick={() => void importProject()}
+          >
+            Import
+          </button>
+        {:else if auth.status === "signedIn"}
+          <button
+            type="button"
+            class="header-button"
+            disabled={busy || cloudLoading}
+            onclick={openJoinDialog}
+          >
+            Join with code
+          </button>
+        {/if}
         <button
           type="button"
           class="header-button"
@@ -390,96 +711,274 @@
       </div>
     </header>
 
-    {#if listError}
-      <div class="status error">
-        {listError}
-        <button type="button" class="link-button" onclick={() => void refresh()}>
-          Retry
-        </button>
-      </div>
-    {/if}
-
-    <div class="grid">
-      <button type="button" class="card new-card" onclick={openNewDialog}>
-        <span class="new-plus" aria-hidden="true">+</span>
-        <span>New</span>
+    <div class="tabs" role="tablist" aria-label="Project storage">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={tab === "local"}
+        class:active={tab === "local"}
+        onclick={() => selectTab("local")}
+      >
+        Local
       </button>
-
-      {#each items as item, index (item.project.id)}
-        <article
-          class="card"
-          class:recent={item.project.id === recentId}
-          class:menu-open={menuId === item.project.id}
-        >
-          <button
-            type="button"
-            class="card-open"
-            disabled={busy}
-            onclick={() => void openProject(item.project)}
-          >
-            <div class="thumb">
-              {#if item.thumbnailUrl}
-                <img src={item.thumbnailUrl} alt="" />
-              {:else}
-                <span class="thumb-empty">No preview</span>
-              {/if}
-            </div>
-            <div class="card-info">
-              <span class="card-name" title={item.project.name}>
-                {item.project.name}
-              </span>
-              <span class="card-date">
-                {formatDate(item.project.modifiedAt)} · {item.project.width}×{item
-                  .project.height}
-              </span>
-            </div>
-          </button>
-
-          {#if index === 0}
-            <span class="recent-pill">Recent</span>
-          {/if}
-
-          <button
-            type="button"
-            class="menu-button"
-            aria-label={`Actions for ${item.project.name}`}
-            onclick={() => {
-              menuId =
-                menuId === item.project.id ? null : item.project.id;
-            }}
-          >
-            ⋯
-          </button>
-
-          {#if menuId === item.project.id}
-            <div class="card-menu">
-              <button
-                type="button"
-                onclick={() => openRenameDialog(item.project)}
-              >
-                Rename
-              </button>
-              <button
-                type="button"
-                onclick={() => void duplicateProjectCard(item.project)}
-              >
-                Duplicate
-              </button>
-              <button
-                type="button"
-                class="danger"
-                onclick={() => openDeleteDialog(item.project)}
-              >
-                Delete
-              </button>
-            </div>
-          {/if}
-        </article>
-      {/each}
+      <button
+        type="button"
+        role="tab"
+        aria-selected={tab === "cloud"}
+        class:active={tab === "cloud"}
+        onclick={() => selectTab("cloud")}
+      >
+        Cloud
+      </button>
     </div>
 
-    {#if !loading && items.length === 0}
-      <p class="empty">No projects yet. Start a new canvas.</p>
+    {#if tab === "local"}
+      {#if listError}
+        <div class="status error">
+          {listError}
+          <button type="button" class="link-button" onclick={() => void refresh()}>
+            Retry
+          </button>
+        </div>
+      {/if}
+
+      <div class="grid">
+        <button
+          type="button"
+          class="card new-card"
+          onclick={() => openNewDialog(false)}
+        >
+          <span class="new-plus" aria-hidden="true">+</span>
+          <span>New</span>
+        </button>
+
+        {#each items as item, index (item.project.id)}
+          <article
+            class="card"
+            class:recent={item.project.id === recentId}
+            class:menu-open={menuId === item.project.id}
+          >
+            <button
+              type="button"
+              class="card-open"
+              disabled={busy}
+              onclick={() => void openProject(item.project)}
+            >
+              <div class="thumb">
+                {#if item.thumbnailUrl}
+                  <img src={item.thumbnailUrl} alt="" />
+                {:else}
+                  <span class="thumb-empty">No preview</span>
+                {/if}
+              </div>
+              <div class="card-info">
+                <span class="card-name" title={item.project.name}>
+                  {item.project.name}
+                </span>
+                <span class="card-date">
+                  {formatDate(item.project.modifiedAt)} · {item.project.width}×{item
+                    .project.height}
+                </span>
+              </div>
+            </button>
+
+            {#if index === 0}
+              <span class="recent-pill">Recent</span>
+            {/if}
+
+            <button
+              type="button"
+              class="menu-button"
+              aria-label={`Actions for ${item.project.name}`}
+              onclick={() => {
+                menuId =
+                  menuId === item.project.id ? null : item.project.id;
+              }}
+            >
+              ⋯
+            </button>
+
+            {#if menuId === item.project.id}
+              <div class="card-menu">
+                <button
+                  type="button"
+                  onclick={() => openRenameDialog(item.project)}
+                >
+                  Rename
+                </button>
+                <button
+                  type="button"
+                  onclick={() => void duplicateProjectCard(item.project)}
+                >
+                  Duplicate
+                </button>
+                <button
+                  type="button"
+                  class="danger"
+                  onclick={() => openDeleteDialog(item.project)}
+                >
+                  Delete
+                </button>
+              </div>
+            {/if}
+          </article>
+        {/each}
+      </div>
+
+      {#if !loading && items.length === 0}
+        <p class="empty">No projects yet. Start a new canvas.</p>
+      {/if}
+    {:else if auth.status !== "signedIn"}
+      <div class="cloud-gate">
+        {#if auth.status === "signingIn"}
+          <p class="cloud-gate-text">
+            Waiting for Discord sign-in in your browser…
+          </p>
+          <button
+            type="button"
+            class="header-button"
+            onclick={() => auth.cancelSignIn()}
+          >
+            Cancel sign-in
+          </button>
+        {:else if auth.available}
+          <p class="cloud-gate-text">
+            Sign in with Discord to create and share cloud projects.
+          </p>
+          <button
+            type="button"
+            class="header-button primary-button"
+            onclick={() => void auth.signInWithDiscord()}
+          >
+            Sign in with Discord
+          </button>
+        {:else}
+          <p class="cloud-gate-text">
+            Discord sign-in is available in the desktop app.
+          </p>
+        {/if}
+        {#if auth.error}
+          <p class="cloud-gate-error">{auth.error}</p>
+        {/if}
+      </div>
+    {:else}
+      {#if cloudError}
+        <div class="status error">
+          {cloudError}
+          <button
+            type="button"
+            class="link-button"
+            onclick={() =>
+              void refreshCloud(auth.token, auth.user?.id ?? "")}
+          >
+            Retry
+          </button>
+        </div>
+      {/if}
+
+      {#if cloudNotice}
+        <div class="status success">{cloudNotice}</div>
+      {/if}
+
+      <div class="grid">
+        <button
+          type="button"
+          class="card new-card"
+          onclick={() => openNewDialog(true)}
+        >
+          <span class="new-plus" aria-hidden="true">+</span>
+          <span>New</span>
+        </button>
+
+        {#each cloudItems as item, index (item.project.id)}
+          <article
+            class="card"
+            class:recent={item.project.id === recentId}
+            class:menu-open={menuId === item.project.id}
+          >
+            <button
+              type="button"
+              class="card-open"
+              disabled={busy}
+              onclick={() => void openCloudProject(item.project)}
+            >
+              <div class="thumb">
+                {#if item.thumbnailUrl}
+                  <img src={item.thumbnailUrl} alt="" />
+                {:else}
+                  <span class="thumb-empty">No preview</span>
+                {/if}
+              </div>
+              <div class="card-info">
+                <span class="card-name" title={item.project.name}>
+                  {item.project.name}
+                </span>
+                <span class="card-date">
+                  {formatDate(item.project.modifiedAt)} · {item.project.width}×{item
+                    .project.height}
+                </span>
+                {#if item.project.role !== "owner"}
+                  <span class="card-role">
+                    {roleLabel(item.project.role)} · {personName(
+                      item.project.owner,
+                    )}
+                  </span>
+                {/if}
+              </div>
+            </button>
+
+            {#if index === 0}
+              <span class="recent-pill">Recent</span>
+            {/if}
+
+            <button
+              type="button"
+              class="menu-button"
+              aria-label={`Actions for ${item.project.name}`}
+              onclick={() => {
+                menuId =
+                  menuId === item.project.id ? null : item.project.id;
+              }}
+            >
+              ⋯
+            </button>
+
+            {#if menuId === item.project.id}
+              <div class="card-menu">
+                {#if item.project.role !== "viewer"}
+                  <button
+                    type="button"
+                    onclick={() => openRenameDialog(item.project, true)}
+                  >
+                    Rename
+                  </button>
+                {/if}
+                <button
+                  type="button"
+                  onclick={() => openShareDialog(item.project)}
+                >
+                  {item.project.role === "owner" ? "Share" : "People"}
+                </button>
+                {#if item.project.role === "owner"}
+                  <button
+                    type="button"
+                    class="danger"
+                    onclick={() => openDeleteDialog(item.project, true)}
+                  >
+                    Delete
+                  </button>
+                {/if}
+              </div>
+            {/if}
+          </article>
+        {/each}
+      </div>
+
+      {#if !cloudLoading && cloudItems.length === 0}
+        <p class="empty">
+          No cloud projects yet. Create one or join with an invite code.
+        </p>
+      {/if}
     {/if}
 
     {#if menuId !== null}
@@ -505,7 +1004,10 @@
   >
     <div class="dialog" role="dialog" aria-modal="true">
       {#if dialog === "new"}
-        <h2>New project</h2>
+        <h2>{newCloud ? "New cloud project" : "New project"}</h2>
+        {#if newCloud}
+          <p class="dialog-hint">Saved to PocketBase cloud storage.</p>
+        {/if}
 
         <label class="field">
           Name
@@ -619,6 +1121,139 @@
             onclick={() => void confirmDelete()}
           >
             {deleteBusy ? "Deleting…" : "Delete"}
+          </button>
+        </div>
+      {:else if dialog === "join"}
+        <h2>Join with invite code</h2>
+        <label class="field">
+          Invite code
+          <input
+            bind:value={joinCode}
+            maxlength="64"
+            placeholder="Paste invite code"
+            onkeydown={(event) => {
+              if (event.key === "Enter") void joinProject();
+            }}
+          />
+        </label>
+        {#if joinError}
+          <p class="error-text inline-error">{joinError}</p>
+        {/if}
+        <div class="dialog-actions">
+          <button type="button" disabled={joinBusy} onclick={closeDialog}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            class="primary"
+            disabled={joinBusy || joinCode.trim().length === 0}
+            onclick={() => void joinProject()}
+          >
+            {joinBusy ? "Joining…" : "Join"}
+          </button>
+        </div>
+      {:else if dialog === "share" && shareTarget}
+        <h2>{shareTarget.role === "owner" ? "Share project" : "People"}</h2>
+        <p class="dialog-text share-project-name">{shareTarget.name}</p>
+
+        <div class="share-section">
+          <div class="share-heading">People with access</div>
+          <ul class="people-list">
+            <li>
+              <span class="person-name">{personName(shareTarget.owner)}</span>
+              <span class="role-badge">Owner</span>
+            </li>
+            {#each shareTarget.editors as person (person.id)}
+              <li>
+                <span class="person-name">{personName(person)}</span>
+                <span class="role-badge">Editor</span>
+              </li>
+            {/each}
+            {#each shareTarget.viewers as person (person.id)}
+              <li>
+                <span class="person-name">{personName(person)}</span>
+                <span class="role-badge">Viewer</span>
+              </li>
+            {/each}
+          </ul>
+        </div>
+
+        {#if shareTarget.role === "owner"}
+          <div class="share-section">
+            <div class="share-heading">Create invite code</div>
+            <div class="role-row" role="group" aria-label="Invite role">
+              <button
+                type="button"
+                class:active={inviteRole === "editor"}
+                onclick={() => {
+                  inviteRole = "editor";
+                }}
+              >
+                Editor
+              </button>
+              <button
+                type="button"
+                class:active={inviteRole === "viewer"}
+                onclick={() => {
+                  inviteRole = "viewer";
+                }}
+              >
+                Viewer
+              </button>
+            </div>
+            <button
+              type="button"
+              class="header-button share-create"
+              disabled={shareBusy}
+              onclick={() => void createInvite()}
+            >
+              {shareBusy ? "Working…" : "Create invite code"}
+            </button>
+
+            {#if shareInvites.length > 0}
+              <div class="invite-list">
+                {#each shareInvites as invite (invite.id)}
+                  <div
+                    class="invite-row"
+                    class:highlight={invite.code === lastInviteCode}
+                  >
+                    <code class="invite-code">{invite.code}</code>
+                    <span class="role-badge">{roleLabel(invite.role)}</span>
+                    <button
+                      type="button"
+                      class="mini-button"
+                      onclick={() => void copyInviteCode(invite.code)}
+                    >
+                      {copiedCode === invite.code ? "Copied" : "Copy"}
+                    </button>
+                    <button
+                      type="button"
+                      class="mini-button danger"
+                      disabled={shareBusy}
+                      onclick={() => void revokeInvite(invite)}
+                    >
+                      Revoke
+                    </button>
+                  </div>
+                {/each}
+              </div>
+            {:else if !shareBusy}
+              <p class="dialog-hint">No active invite codes.</p>
+            {/if}
+          </div>
+        {:else}
+          <p class="dialog-hint">
+            You have {roleLabel(shareTarget.role).toLowerCase()} access to this
+            project.
+          </p>
+        {/if}
+
+        {#if shareError}
+          <p class="error-text inline-error">{shareError}</p>
+        {/if}
+        <div class="dialog-actions">
+          <button type="button" disabled={shareBusy} onclick={closeDialog}>
+            Close
           </button>
         </div>
       {:else if dialog === "error"}
@@ -1149,6 +1784,226 @@
     border-top-color: #8fb6ff;
     border-radius: 50%;
     animation: spin 0.8s linear infinite;
+  }
+
+  .tabs {
+    display: flex;
+    gap: 6px;
+    margin: -6px 0 18px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .tabs button {
+    padding: 9px 14px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.5);
+    font-size: 13px;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .tabs button:hover {
+    color: #ffffff;
+  }
+
+  .tabs button.active {
+    border-bottom-color: #79a9ff;
+    color: #ffffff;
+  }
+
+  .status.success {
+    color: #9fe0b0;
+  }
+
+  .card-role {
+    overflow: hidden;
+    color: rgba(143, 182, 255, 0.8);
+    font-size: 10px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cloud-gate {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    padding: 56px 20px;
+    border: 1px dashed rgba(255, 255, 255, 0.14);
+    border-radius: 14px;
+    text-align: center;
+  }
+
+  .cloud-gate-text {
+    margin: 0;
+    color: rgba(255, 255, 255, 0.62);
+    font-size: 14px;
+  }
+
+  .cloud-gate-error {
+    margin: 0;
+    color: #ffb4ae;
+    font-size: 12px;
+  }
+
+  .header-button.primary-button {
+    border-color: #79a9ff;
+    background-color: #4a7cd8;
+    color: #ffffff;
+  }
+
+  .dialog-hint {
+    margin: 0 0 12px;
+    color: rgba(255, 255, 255, 0.55);
+    font-size: 12px;
+    line-height: 1.45;
+  }
+
+  .inline-error {
+    margin-top: 12px;
+  }
+
+  .share-project-name {
+    margin-bottom: 14px;
+    color: rgba(255, 255, 255, 0.82);
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .share-section {
+    margin-top: 16px;
+    padding-top: 14px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .share-heading {
+    margin-bottom: 8px;
+    color: rgba(255, 255, 255, 0.5);
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  .people-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .people-list li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .person-name {
+    overflow: hidden;
+    color: rgba(255, 255, 255, 0.82);
+    font-size: 13px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .role-badge {
+    flex: 0 0 auto;
+    padding: 2px 7px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 999px;
+    color: rgba(255, 255, 255, 0.6);
+    font-size: 10px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
+  .role-row {
+    display: flex;
+    gap: 4px;
+    margin-bottom: 8px;
+  }
+
+  .role-row button {
+    flex: 1;
+    padding: 8px 10px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 8px;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.72);
+    font-size: 12px;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .role-row button.active {
+    border-color: #79a9ff;
+    background-color: rgba(90, 130, 220, 0.18);
+    color: #ffffff;
+  }
+
+  .share-create {
+    width: 100%;
+  }
+
+  .invite-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 10px;
+  }
+
+  .invite-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+  }
+
+  .invite-row.highlight {
+    border-color: rgba(121, 169, 255, 0.5);
+    background-color: rgba(90, 130, 220, 0.12);
+  }
+
+  .invite-code {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: #dbe7ff;
+    font-size: 11px;
+    text-overflow: ellipsis;
+    user-select: text;
+  }
+
+  .mini-button {
+    flex: 0 0 auto;
+    padding: 4px 7px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 6px;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.75);
+    font-size: 10px;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .mini-button:hover {
+    background-color: rgba(255, 255, 255, 0.08);
+  }
+
+  .mini-button.danger {
+    color: #ff8a80;
+  }
+
+  .mini-button:disabled {
+    opacity: 0.45;
+    cursor: default;
   }
 
   @keyframes spin {
