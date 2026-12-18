@@ -71,6 +71,38 @@ pocketbase superusers create
 The desktop app defaults to `http://127.0.0.1:8090`. To point it at another
 server, set `VITE_POCKETBASE_URL` before building or running the frontend.
 
+### Deploying to PocketBase Cloud
+
+From this directory (`server/pocketbase`), using the
+[PocketBase Cloud CLI](https://pocketbasecloud.com/docs/pocketbase/deploying-pocketbase/):
+
+```sh
+pbc login
+pbc env set DISCORD_CLIENT_ID=your-client-id --target pocketbase --name inkwell-db
+pbc env set DISCORD_CLIENT_SECRET=your-client-secret --target pocketbase --name inkwell-db
+pbc pocketbase deploy --name inkwell-db
+```
+
+The deploy ships `pb_migrations/` and `pb_hooks/`; the migrations run on the
+restart that follows. Set the two Discord env vars before the first deploy (or
+redeploy after setting them) because the Discord migration fails with a clear
+error if they are missing. The Discord Developer Portal redirect URI stays
+`http://127.0.0.1:14210/callback` — the desktop app still handles the loopback
+callback while the cloud PocketBase instance exchanges the code server-side.
+
+Then set the app's build-time variables (for example in `.env`):
+
+```sh
+VITE_POCKETBASE_URL=https://inkwell-db.pocketbasecloud.com
+VITE_ROOMS_URL=wss://inkwell-rooms.pocketbasecloud.com/ws
+```
+
+If the instance already exists in the portal, you can upload the two
+`pb_migrations/*.js` files and `pb_hooks/main.pb.js` from the instance's Code
+tab instead of using `deploy`, then set the env vars and deploy/restart from
+the portal. Use a fresh instance (or one without conflicting `projects` /
+`project_invites` collections) for this schema.
+
 ## What the migrations create
 
 ### Phase 1 — Discord auth

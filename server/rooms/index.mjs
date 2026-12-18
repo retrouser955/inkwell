@@ -11,7 +11,10 @@ import { createServer } from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
 
 const PORT = Number(process.env.ROOMS_PORT || process.env.PORT || 8091);
-const HOST = process.env.ROOMS_HOST || "127.0.0.1";
+// Platforms (including PocketBase Cloud backends) inject PORT and expect the
+// process to listen on all interfaces; local runs stay loopback-only.
+const HOST =
+  process.env.ROOMS_HOST || (process.env.PORT ? "0.0.0.0" : "127.0.0.1");
 const POCKETBASE_URL = (
   process.env.POCKETBASE_URL || "http://127.0.0.1:8090"
 ).replace(/\/+$/, "");

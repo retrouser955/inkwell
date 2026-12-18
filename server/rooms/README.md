@@ -20,7 +20,7 @@ Environment variables:
 | Variable        | Default                 | Description                               |
 | --------------- | ----------------------- | ----------------------------------------- |
 | `ROOMS_PORT`    | `8091` (`PORT` also works) | WebSocket/HTTP port                    |
-| `ROOMS_HOST`    | `127.0.0.1`             | Bind address                              |
+| `ROOMS_HOST`    | `127.0.0.1` (`0.0.0.0` when `PORT` is set) | Bind address           |
 | `POCKETBASE_URL`| `http://127.0.0.1:8090` | PocketBase used for auth/member checks    |
 
 `GET /health` returns `{ "ok": true, "rooms": <count> }` for a quick check.
@@ -48,3 +48,26 @@ Environment variables:
 
 The app defaults to `ws://127.0.0.1:8091/ws`; set `VITE_ROOMS_URL` before
 building/running the frontend to point elsewhere.
+
+## Deploying as a PocketBase Cloud backend (Pro)
+
+PocketBase Cloud hooks cannot host WebSockets directly; deploy this folder as a
+Node backend next to the PocketBase instance instead (backend hosting requires
+the Pro plan). It listens on the platform-injected `PORT` and binds `0.0.0.0`
+automatically in that case.
+
+```sh
+pbc login
+cd server/rooms
+pbc backend deploy --name inkwell-rooms
+```
+
+Set these backend environment variables (portal Env Vars or `pbc env set ... --target backend --name inkwell-rooms`):
+
+- `POCKETBASE_URL=https://<instance>.pocketbasecloud.com`
+- `ROOMS_HOST=0.0.0.0` (optional; automatic when `PORT` is set)
+
+The backend URL `https://inkwell-rooms.pocketbasecloud.com` exposes the app's
+WebSocket endpoint at `wss://inkwell-rooms.pocketbasecloud.com/ws`. Set
+`VITE_ROOMS_URL` to that URL in the desktop app build. `GET /health` is useful
+as a smoke check. Backends inject `PORT`; do not set a fixed port there.
