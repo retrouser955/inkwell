@@ -146,5 +146,6 @@ export class StrokeEntry implements HistoryEntry {
 
     context.putImageData(image, this.rect.x, this.rect.y);
     markLayerDirty(layer);
+    this.document.notifyPixelsChanged(this.layerId, this.rect);
   }
 }

@@ -30,16 +30,21 @@ Environment variables:
 1. Client opens `/ws` and sends `{ type: "hello", projectId, token }`.
 2. Server calls PocketBase `auth-refresh` with the token, then loads the
    project record and derives the user's role (`owner`, `editor`, or `viewer`).
-3. On success the server sends `welcome` with the connection id, role,
-   current presence, locks, and cached layer metadata.
+3. On success the server sends `welcome` with the connection id, role, room
+   epoch, current presence, locks, cached layer metadata, and stored tiles.
 4. Relayed messages:
    - `cursor` / `presence` / `active-layer`
    - `lock-request`, `lock-release` → `locks` and `lock-denied`
    - `layer-meta` (whitelisted layer properties only)
+   - `tile` (base64 PNG patches stored in memory per room and versioned;
+     sender receives `tile-ack`) and `preview` (ephemeral stroke trails)
    - `project-updated`
 5. Locks are one per connection: switching layers releases the previous lock,
    and disconnect releases all locks. Viewers can join and watch but cannot
-   acquire locks.
+   acquire locks or publish tile/preview/layer-meta updates.
+6. Tiles and layer metadata are ignored for layers locked by another
+   connection. Tile storage is memory-only and resets with the room; PocketBase
+   autosave snapshots remain the durable copy.
 
 The app defaults to `ws://127.0.0.1:8091/ws`; set `VITE_ROOMS_URL` before
 building/running the frontend to point elsewhere.

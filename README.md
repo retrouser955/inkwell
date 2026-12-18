@@ -100,6 +100,13 @@ Android tablets.
   auto-acquire for the active layer (shown as badges in the layers panel), and
   locked layers refuse drawing with a toast. Cloud saves notify peers with a
   "saved changes" toast. Viewers join read-only without locks.
+- Realtime pixel sync and live previews (Phase 4): local pixel edits publish
+  affected 128 px PNG tiles to the room; peers apply them to the matching layer
+  without local undo entries, including undo/redo, flips, selection edits,
+  clears, merges, and transforms. Late joiners load the PocketBase snapshot
+  plus the room's current tiles, acknowledged tile versions prevent duplicate
+  or stale reapplication, and in-progress strokes show a translucent remote
+  preview trail on the overlay until committed tiles arrive.
 - Autosave four seconds after the last change, plus saves when the window is
   hidden or unloaded, Ctrl+S, and a manual Save button.
 - A top-bar save status ("Saved", "Saving...", "Unsaved") and a Gallery button.
@@ -217,7 +224,7 @@ environment variables, and how to run PocketBase. The app talks to
 `http://127.0.0.1:8090` by default; set `VITE_POCKETBASE_URL` to use another
 server. Web builds stay local-only and do not offer sign-in.
 
-### Realtime rooms (Phase 3)
+### Realtime rooms (Phase 3–4)
 
 Start the room service alongside PocketBase (see
 [`server/rooms/README.md`](server/rooms/README.md)):
@@ -1316,4 +1323,33 @@ I had leftover opencode go credits so this was a project I created as an experim
   avatars live in the top bar; remote lock badges include the holder name.
 - `project-updated` notices are sent when a cloud autosave updates
   `project.lastSavedAt` after joining; peers see a toast and clicking drawing is
-  unaffected. Full tile/pixel sync and live stroke previews remain Phase 4.
+  unaffected.
+- Phase 4 tile sync uses 128 px PNG tiles encoded with OffscreenCanvas and sent
+  as base64 JSON so the room protocol stays simple and inspectable. `Document`
+  exposes `onPixelsChanged(layerId, rect)` populated by strokes, direct tools,
+  undo/redo entries, selection clear/fill/cut, transforms, flips, clears, and
+  merges. Dirty rects are coalesced and encoded per tile after a short debounce;
+  sending is sequential through one reusable `TileEncoder`.
+- Remote tiles are decoded with `createImageBitmap` and applied through
+  `Document.applyRemoteTile`, which replaces the tile pixels, bumps
+  `dirtyVersion`, emits a document change for renderer/autosave, and pushes no
+  local history. Only layers that already exist on both sides sync; layer
+  add/delete/reorder remains out of Phase 4 scope.
+- The room service stores the latest tile per `layerId:tx,ty` in memory (with
+  a server-assigned monotonic version) and returns stored tiles in `welcome`
+  so late joiners overlay them on the PocketBase snapshot. The room also
+  reports an `epoch`; clients reset their tile-version map only when the room
+  epoch or project changes, and tile acks record the sender's own versions.
+- Tile and preview messages are rejected for viewers and for layers currently
+  locked by another connection. Tile payloads are validated (integer coords,
+  bounded size, base64 shape) before storage/broadcast.
+- Live previews are approximate overlay strokes, not engine pixels: stabilized
+  stroke points are throttled (~20 Hz) with color, size, and eraser flag, kept
+  as a bounded point trail per connection, drawn on the overlay canvas, and
+  cleared on pointerup/cancel/leave. Committed pixels still arrive only via
+  tiles, preserving engine ownership and local undo semantics.
+- Remote tile/layer-metadata application sets `Document.changeIsRemote` while
+  emitting the change. Renderer, layers state, and overlays still update, but
+  `ProjectState` ignores it for dirty/autosave and the save-notice trigger, so
+  one user's stroke does not make every peer autosave and bounce
+  "saved changes" toasts back and forth.

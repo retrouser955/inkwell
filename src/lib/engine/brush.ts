@@ -312,6 +312,12 @@ export class BrushEngine {
         layerContext.restore();
       }
       markLayerDirty(layer);
+      this.document.notifyPixelsChanged(layer.id, {
+        x: 0,
+        y: 0,
+        width: this.document.width,
+        height: this.document.height,
+      });
     } else {
       this.clearStrokeBuffers(this.strokeRect());
       // The renderer's composite cache already contains this preview. Bumping
@@ -404,6 +410,7 @@ export class BrushEngine {
       if (after) {
         layerContext.putImageData(after, rect.x, rect.y);
         markLayerDirty(layer);
+        this.document.notifyPixelsChanged(layer.id, rect);
         this.history.push(
           new StrokeEntry(this.document, layer.id, rect, before, after),
         );
@@ -1052,6 +1059,7 @@ export class BrushEngine {
     const backupContext = this.layerBackupContext;
 
     markLayerDirty(layer);
+    if (rect) this.document.notifyPixelsChanged(layer.id, rect);
 
     if (layerContext && backupContext && rect) {
       const before = backupContext.getImageData(

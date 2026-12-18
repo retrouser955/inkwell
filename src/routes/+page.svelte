@@ -6,6 +6,17 @@
   } from "$lib/cloud/projects";
   import type { CloudRole } from "$lib/cloud/projects";
   import { presenceColor } from "$lib/collab/protocol";
+  import type { TileEntry } from "$lib/collab/protocol";
+  import {
+    TILE_SIZE,
+    TileEncoder,
+    base64ToBytes,
+    bytesToBase64,
+    clampDocRect,
+    tileKey,
+    tileRange,
+    unionDocRect,
+  } from "$lib/collab/tiles";
   import { collab } from "$lib/state/collab.svelte";
   import { BrushEngine } from "$lib/engine/brush";
   import { getBrushPreset } from "$lib/engine/brushes/presets";
@@ -16,6 +27,7 @@
   import { decodeImageFile } from "$lib/engine/imageDecode";
   import type { ImageBackground } from "$lib/engine/export";
   import { History } from "$lib/engine/history";
+  import type { Rect } from "$lib/engine/history";
   import { ViewportInput } from "$lib/engine/input";
   import { loadFromBytes } from "$lib/engine/project/deserialize";
   import { saveToBytes } from "$lib/engine/project/serialize";
@@ -85,6 +97,19 @@
   let lastCollabSaveNotice = "";
   let collabSaveKey = "";
 
+  const tileEncoder = new TileEncoder();
+  const tileVersions = new Map<string, number>();
+  const pendingTiles = new Map<string, Rect>();
+  let tileFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  let tileFlushRunning = false;
+  let tileFlushAgain = false;
+  let tileApplyChain: Promise<void> = Promise.resolve();
+  let tileVersionsProject = "";
+  let tileVersionsEpoch = "";
+  let previewActive = false;
+  let previewLayerId: string | null = null;
+  let previewLastSentAt = 0;
+
   interface Workspace {
     document: Document;
     viewport: Viewport;
@@ -93,6 +118,7 @@
     unsubscribeChange: () => void;
     unsubscribeNotice: () => void;
     unsubscribeTransform: () => void;
+    unsubscribePixels: () => void;
     input: ViewportInput;
     renderer: Canvas2DRenderer;
     eyedropper: Eyedropper;
@@ -186,6 +212,59 @@
         context.fillText(label, labelX + 6, labelY + 9.5);
         context.restore();
       }
+
+      const zoom = current.viewport.zoom;
+      for (const preview of collab.previews.values()) {
+        const points = preview.points;
+        if (points.length === 0) continue;
+
+        const width = Math.max(1, preview.size * zoom);
+        context.save();
+        context.lineCap = "round";
+        context.lineJoin = "round";
+        context.globalAlpha = preview.erasing ? 0.28 : 0.42;
+        context.strokeStyle = preview.erasing ? "#ffffff" : preview.color;
+        context.fillStyle = preview.erasing ? "#ffffff" : preview.color;
+        context.lineWidth = width;
+        if (preview.erasing) {
+          const dash = Math.max(3, width * 0.45);
+          context.setLineDash([dash, dash]);
+        }
+
+        if (points.length === 1) {
+          const point = points[0];
+          const sx = matrix.a * point.docX + matrix.c * point.docY + matrix.e;
+          const sy = matrix.b * point.docX + matrix.d * point.docY + matrix.f;
+          context.beginPath();
+          context.arc(sx, sy, Math.max(1.5, width * 0.5), 0, Math.PI * 2);
+          context.fill();
+        } else {
+          context.beginPath();
+          for (let i = 0; i < points.length; i++) {
+            const point = points[i];
+            const sx = matrix.a * point.docX + matrix.c * point.docY + matrix.e;
+            const sy = matrix.b * point.docX + matrix.d * point.docY + matrix.f;
+            if (i === 0) context.moveTo(sx, sy);
+            else context.lineTo(sx, sy);
+          }
+          context.stroke();
+        }
+
+        const last = points[points.length - 1];
+        const lastX = matrix.a * last.docX + matrix.c * last.docY + matrix.e;
+        const lastY = matrix.b * last.docX + matrix.d * last.docY + matrix.f;
+        context.globalAlpha = 1;
+        context.setLineDash([]);
+        context.font = "600 10px Inter, 'Segoe UI', system-ui, sans-serif";
+        const label = preview.name;
+        const textWidth = context.measureText(label).width;
+        context.fillStyle = "rgba(18, 18, 18, 0.78)";
+        context.fillRect(lastX + 8, lastY + 8, textWidth + 10, 16);
+        context.fillStyle = preview.color;
+        context.textBaseline = "middle";
+        context.fillText(label, lastX + 13, lastY + 16.5);
+        context.restore();
+      }
     }
 
     if (loupeActive && current) {
@@ -246,6 +325,231 @@
     collab.sendCursor(collabCursorPoint.docX, collabCursorPoint.docY);
   };
 
+  function resetTileSync(): void {
+    if (tileFlushTimer !== null) {
+      clearTimeout(tileFlushTimer);
+      tileFlushTimer = null;
+    }
+    pendingTiles.clear();
+    tileFlushAgain = false;
+    tileApplyChain = Promise.resolve();
+    tileVersions.clear();
+    tileVersionsProject = "";
+    tileVersionsEpoch = "";
+    previewActive = false;
+    previewLayerId = null;
+  }
+
+  function scheduleTileFlush(): void {
+    if (tileFlushTimer !== null) return;
+    tileFlushTimer = setTimeout(() => {
+      tileFlushTimer = null;
+      void flushTileSync();
+    }, 12);
+  }
+
+  function queueLayerTiles(doc: Document, layerId: string, rect: Rect): void {
+    if (!project.cloud) return;
+    const clamped = clampDocRect(rect, doc.width, doc.height);
+    if (!clamped) return;
+    const existing = pendingTiles.get(layerId);
+    if (!existing) {
+      pendingTiles.set(layerId, clamped);
+    } else {
+      pendingTiles.set(layerId, unionDocRect(existing, clamped));
+    }
+    scheduleTileFlush();
+  }
+
+  async function flushTileSync(): Promise<void> {
+    if (tileFlushRunning) {
+      tileFlushAgain = true;
+      return;
+    }
+    tileFlushRunning = true;
+
+    try {
+      while (pendingTiles.size > 0) {
+        const doc = workspace?.document;
+        if (!doc || !collab.connected || !project.cloud) {
+          pendingTiles.clear();
+          break;
+        }
+
+        const entries = [...pendingTiles.entries()];
+        pendingTiles.clear();
+
+        for (const [layerId, rect] of entries) {
+          if (!workspace || workspace.document !== doc) return;
+          if (!collab.connected) {
+            pendingTiles.clear();
+            return;
+          }
+
+          const layer = doc.getLayer(layerId);
+          if (!layer) continue;
+          const range = tileRange(rect, doc.width, doc.height);
+          if (!range) continue;
+
+          for (let ty = range.ty0; ty <= range.ty1; ty++) {
+            for (let tx = range.tx0; tx <= range.tx1; tx++) {
+              if (!collab.connected || workspace?.document !== doc) return;
+              let bytes: Uint8Array;
+              try {
+                bytes = await tileEncoder.encode(
+                  layer.canvas,
+                  tx,
+                  ty,
+                  doc.width,
+                  doc.height,
+                );
+              } catch (error) {
+                console.warn("[collab] Could not encode a tile:", error);
+                continue;
+              }
+              if (!collab.connected || workspace?.document !== doc) return;
+              collab.sendTile(layerId, tx, ty, bytesToBase64(bytes));
+            }
+          }
+        }
+      }
+    } finally {
+      tileFlushRunning = false;
+      if (tileFlushAgain) {
+        tileFlushAgain = false;
+        scheduleTileFlush();
+      }
+    }
+  }
+
+  function ensureTileVersionScope(pid: string): void {
+    if (tileVersionsProject !== pid || tileVersionsEpoch !== collab.epoch) {
+      tileVersionsProject = pid;
+      tileVersionsEpoch = collab.epoch;
+      tileVersions.clear();
+      tileApplyChain = Promise.resolve();
+    }
+  }
+
+  function recordTileAck(
+    layerId: string,
+    tx: number,
+    ty: number,
+    version: number,
+  ): void {
+    if (!project.cloud) return;
+    const pid = project.currentId;
+    if (!pid) return;
+    ensureTileVersionScope(pid);
+    const key = tileKey(layerId, tx, ty);
+    const previous = tileVersions.get(key);
+    if (previous === undefined || version > previous) {
+      tileVersions.set(key, version);
+    }
+  }
+
+  function enqueueRemoteTile(tile: TileEntry): void {
+    const doc = workspace?.document;
+    const pid = project.currentId;
+    if (!doc || !project.cloud) return;
+
+    ensureTileVersionScope(pid);
+
+    const key = tileKey(tile.layerId, tile.tx, tile.ty);
+    const previous = tileVersions.get(key);
+    if (previous !== undefined && tile.version <= previous) return;
+    tileVersions.set(key, tile.version);
+
+    tileApplyChain = tileApplyChain
+      .then(async () => {
+        if (
+          !workspace ||
+          workspace.document !== doc ||
+          project.currentId !== pid
+        ) {
+          return;
+        }
+
+        let bitmap: ImageBitmap;
+        try {
+          const bytes = base64ToBytes(tile.data);
+          bitmap = await createImageBitmap(
+            new Blob([new Uint8Array(bytes)], { type: "image/png" }),
+          );
+        } catch (error) {
+          console.warn("[collab] Could not decode a tile:", error);
+          return;
+        }
+
+        try {
+          if (
+            !workspace ||
+            workspace.document !== doc ||
+            project.currentId !== pid
+          ) {
+            return;
+          }
+          const x = tile.tx * TILE_SIZE;
+          const y = tile.ty * TILE_SIZE;
+          if (x >= doc.width || y >= doc.height) return;
+          const width = Math.min(bitmap.width, doc.width - x);
+          const height = Math.min(bitmap.height, doc.height - y);
+          doc.applyRemoteTile(tile.layerId, x, y, width, height, bitmap);
+        } finally {
+          bitmap.close();
+        }
+      })
+      .catch((error) => {
+        console.warn("[collab] Could not apply a tile:", error);
+      });
+  }
+
+  function sendStrokePreview(
+    active: boolean,
+    docX: number,
+    docY: number,
+  ): void {
+    collab.sendPreview({
+      layerId: active ? previewLayerId : null,
+      docX,
+      docY,
+      color: color.hex,
+      size: tools.size,
+      erasing: tools.tool === "eraser",
+      active,
+    });
+  }
+
+  function handleStrokePreview(
+    phase: "start" | "move" | "end",
+    docX: number,
+    docY: number,
+  ): void {
+    if (!project.cloud || !collab.connected) return;
+
+    if (phase === "start") {
+      previewActive = true;
+      previewLayerId = layers.activeLayerId || null;
+      previewLastSentAt = performance.now();
+      sendStrokePreview(true, docX, docY);
+      return;
+    }
+
+    if (phase === "move") {
+      if (!previewActive) return;
+      const now = performance.now();
+      if (now - previewLastSentAt < 50) return;
+      previewLastSentAt = now;
+      sendStrokePreview(true, docX, docY);
+      return;
+    }
+
+    if (!previewActive) return;
+    previewActive = false;
+    sendStrokePreview(false, 0, 0);
+    previewLayerId = null;
+  }
+
   /** Tears down the current document, renderer, input, and project tracking. */
   const closeWorkspace = () => {
     const current = workspace;
@@ -257,8 +561,10 @@
     current.unsubscribeChange();
     current.unsubscribeNotice();
     current.unsubscribeTransform();
+    current.unsubscribePixels();
     current.input.destroy();
     current.renderer.destroy();
+    resetTileSync();
 
     project.detach();
     layers.detach();
@@ -302,6 +608,9 @@
       if (!active && tools.tool === "transform") {
         tools.setTool(toolBeforeTransform);
       }
+    });
+    const unsubscribePixels = inkDocument.onPixelsChanged((layerId, rect) => {
+      if (project.cloud) queueLayerTiles(inkDocument, layerId, rect);
     });
 
     const historyManager = new History(inkDocument, () => {
@@ -398,6 +707,7 @@
     };
     input.onHoldToPick = () => tools.selectEyedropper();
     input.onReadOnly = () => showToast("Viewer access is read-only");
+    input.onStrokePreview = handleStrokePreview;
     inkDocument.layerEditGuard = (layerId) => collab.lockReason(layerId);
     hasSelection = !inkDocument.selection.isEmpty();
 
@@ -456,6 +766,7 @@
       unsubscribeChange,
       unsubscribeNotice,
       unsubscribeTransform,
+      unsubscribePixels,
       input,
       renderer,
       eyedropper,
@@ -1438,6 +1749,10 @@
       showToast(`${info.name} saved changes`);
     };
     collab.onLockDenied = (message) => showToast(message);
+    collab.onTile = (tile) => enqueueRemoteTile(tile);
+    collab.onTileAck = (layerId, tx, ty, version) =>
+      recordTileAck(layerId, tx, ty, version);
+    collab.onPreview = () => drawOverlay();
 
     return () => {
       layers.onPropertiesChanged = null;
@@ -1445,6 +1760,9 @@
       collab.onLayerMeta = null;
       collab.onProjectUpdated = null;
       collab.onLockDenied = null;
+      collab.onTile = null;
+      collab.onTileAck = null;
+      collab.onPreview = null;
     };
   });
 
@@ -1457,6 +1775,8 @@
 
     if (!cloud || !projectId || !signedIn || !token || !userId) {
       collabCursorVisible = false;
+      previewActive = false;
+      previewLayerId = null;
       collab.disconnect();
       return;
     }

@@ -103,11 +103,16 @@ export class Document {
    * given layer is blocked (for example, another user owns its lock).
    */
   layerEditGuard: ((layerId: string) => string | null) | null = null;
+  /** True only while emitChange runs for a remote collaborator update. */
+  changeIsRemote = false;
 
   private history: History | null = null;
   private readonly changeListeners = new Set<() => void>();
   private readonly noticeListeners = new Set<(message: string) => void>();
   private readonly transformListeners = new Set<(active: boolean) => void>();
+  private readonly pixelListeners = new Set<
+    (layerId: string, rect: Rect) => void
+  >();
   private nextLayerId = 0;
   private nextLayerNumber = 1;
   private disposed = false;
@@ -193,6 +198,7 @@ export class Document {
     this.changeListeners.clear();
     this.noticeListeners.clear();
     this.transformListeners.clear();
+    this.pixelListeners.clear();
     this.history = null;
     this.selection.dispose();
 
@@ -250,6 +256,24 @@ export class Document {
 
   emitChange(): void {
     for (const listener of this.changeListeners) listener();
+  }
+
+  /**
+   * Subscribes to committed pixel edits with the affected document rectangle.
+   * Used by collaboration tile sync; remote tile application does not emit.
+   */
+  onPixelsChanged(
+    listener: (layerId: string, rect: Rect) => void,
+  ): () => void {
+    this.pixelListeners.add(listener);
+    return () => {
+      this.pixelListeners.delete(listener);
+    };
+  }
+
+  notifyPixelsChanged(layerId: string, rect: Rect): void {
+    if (rect.width <= 0 || rect.height <= 0) return;
+    for (const listener of this.pixelListeners) listener(layerId, rect);
   }
 
   /** Subscribes to short user-facing refusals such as locked layers. */
@@ -602,7 +626,47 @@ export class Document {
     const after = readLayerProperties(layer);
     if (sameLayerProperties(before, after)) return true;
 
-    this.emitChange();
+    this.changeIsRemote = true;
+    try {
+      this.emitChange();
+    } finally {
+      this.changeIsRemote = false;
+    }
+    return true;
+  }
+
+  /**
+   * Replaces one tile of a layer with decoded remote pixels, without adding a
+   * local history entry. Bumps dirtyVersion so thumbnails and the composite
+   * rebuild; the remote change flag stops the project autosave/notify loop.
+   */
+  applyRemoteTile(
+    layerId: string,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    image: CanvasImageSource,
+  ): boolean {
+    const layer = this.getLayer(layerId);
+    if (!layer) return false;
+    const context = layer.canvas.getContext("2d");
+    if (!context) return false;
+
+    context.save();
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.globalAlpha = 1;
+    context.globalCompositeOperation = "source-over";
+    context.clearRect(x, y, width, height);
+    context.drawImage(image, x, y, width, height);
+    context.restore();
+    markLayerDirty(layer);
+    this.changeIsRemote = true;
+    try {
+      this.emitChange();
+    } finally {
+      this.changeIsRemote = false;
+    }
     return true;
   }
 
@@ -632,6 +696,13 @@ export class Document {
 
     context.clearRect(0, 0, this.width, this.height);
     markLayerDirty(layer);
+    const fullRect: Rect = {
+      x: 0,
+      y: 0,
+      width: this.width,
+      height: this.height,
+    };
+    this.notifyPixelsChanged(layer.id, fullRect);
 
     this.pushHistory(
       new DocumentEditEntry(
@@ -640,10 +711,12 @@ export class Document {
         () => {
           context.putImageData(before, 0, 0);
           markLayerDirty(layer);
+          this.notifyPixelsChanged(layer.id, fullRect);
         },
         () => {
           context.clearRect(0, 0, this.width, this.height);
           markLayerDirty(layer);
+          this.notifyPixelsChanged(layer.id, fullRect);
         },
       ),
     );
@@ -814,6 +887,7 @@ export class Document {
     );
     context.restore();
     markLayerDirty(layer);
+    this.notifyPixelsChanged(layer.id, rect);
 
     const after = context.getImageData(
       rect.x,
@@ -828,10 +902,12 @@ export class Document {
         () => {
           context.putImageData(before, rect.x, rect.y);
           markLayerDirty(layer);
+          this.notifyPixelsChanged(layer.id, rect);
         },
         () => {
           context.putImageData(after, rect.x, rect.y);
           markLayerDirty(layer);
+          this.notifyPixelsChanged(layer.id, rect);
         },
       ),
     );
@@ -898,6 +974,7 @@ export class Document {
     context.drawImage(fill, rect.x, rect.y);
     context.restore();
     markLayerDirty(layer);
+    this.notifyPixelsChanged(layer.id, rect);
 
     const after = context.getImageData(
       rect.x,
@@ -912,10 +989,12 @@ export class Document {
         () => {
           context.putImageData(before, rect.x, rect.y);
           markLayerDirty(layer);
+          this.notifyPixelsChanged(layer.id, rect);
         },
         () => {
           context.putImageData(after, rect.x, rect.y);
           markLayerDirty(layer);
+          this.notifyPixelsChanged(layer.id, rect);
         },
       ),
     );
@@ -998,6 +1077,7 @@ export class Document {
     );
     context.restore();
     markLayerDirty(layer);
+    this.notifyPixelsChanged(layer.id, rect);
 
     const after = context.getImageData(
       rect.x,
@@ -1012,10 +1092,12 @@ export class Document {
         () => {
           context.putImageData(before, rect.x, rect.y);
           markLayerDirty(layer);
+          this.notifyPixelsChanged(layer.id, rect);
         },
         () => {
           context.putImageData(after, rect.x, rect.y);
           markLayerDirty(layer);
+          this.notifyPixelsChanged(layer.id, rect);
         },
       ),
     );
@@ -1333,6 +1415,12 @@ export class Document {
     );
     layerContext.restore();
     markLayerDirty(layer);
+    this.notifyPixelsChanged(layer.id, {
+      x: srcRect.x,
+      y: srcRect.y,
+      width: srcRect.w,
+      height: srcRect.h,
+    });
 
     this.floatingSelection = new FloatingSelection(
       canvas,
@@ -1407,6 +1495,7 @@ export class Document {
     layerContext.drawImage(floating.canvas, 0, 0);
     layerContext.restore();
     markLayerDirty(layer);
+    this.notifyPixelsChanged(layer.id, union);
 
     const layerAfter = layerContext.getImageData(
       union.x,
@@ -1519,6 +1608,12 @@ export class Document {
         floating.srcRect.y,
       );
       markLayerDirty(layer);
+      this.notifyPixelsChanged(layer.id, {
+        x: floating.srcRect.x,
+        y: floating.srcRect.y,
+        width: floating.srcRect.w,
+        height: floating.srcRect.h,
+      });
     }
 
     floating.dispose();
@@ -1572,6 +1667,12 @@ export class Document {
     );
 
     const previousActiveId = this.activeLayerId;
+    const fullRect: Rect = {
+      x: 0,
+      y: 0,
+      width: this.width,
+      height: this.height,
+    };
 
     const mergePixels = () => {
       lowerContext.save();
@@ -1583,11 +1684,13 @@ export class Document {
       lowerContext.drawImage(upper.canvas, 0, 0);
       lowerContext.restore();
       markLayerDirty(lower);
+      this.notifyPixelsChanged(lower.id, fullRect);
     };
 
     const restorePixels = () => {
       lowerContext.putImageData(before, 0, 0);
       markLayerDirty(lower);
+      this.notifyPixelsChanged(lower.id, fullRect);
     };
 
     mergePixels();
@@ -1770,6 +1873,12 @@ export class Document {
     context.restore();
 
     markLayerDirty(layer);
+    this.notifyPixelsChanged(layer.id, {
+      x: 0,
+      y: 0,
+      width: this.width,
+      height: this.height,
+    });
   }
 
   private pushHistory(entry: HistoryEntry): void {
@@ -1856,6 +1965,7 @@ class TransformEntry implements HistoryEntry {
     if (!layer || !context) return;
     context.putImageData(image, this.layerRect.x, this.layerRect.y);
     markLayerDirty(layer);
+    this.document.notifyPixelsChanged(this.layerId, this.layerRect);
   }
 }
 

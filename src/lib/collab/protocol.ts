@@ -51,6 +51,36 @@ export interface ProjectUpdatedInfo {
   at: number;
 }
 
+export interface TileEntry {
+  layerId: string;
+  tx: number;
+  ty: number;
+  version: number;
+  /** Base64-encoded PNG of the tile (at most 128x128). */
+  data: string;
+}
+
+export interface StrokePreviewInput {
+  layerId: string | null;
+  docX: number;
+  docY: number;
+  color: string;
+  size: number;
+  erasing: boolean;
+  active: boolean;
+}
+
+export interface RemoteStrokePreview {
+  layerId: string | null;
+  connectionId: string;
+  userId: string;
+  name: string;
+  color: string;
+  size: number;
+  erasing: boolean;
+  points: CursorPosition[];
+}
+
 export type ClientMessage =
   | { type: "hello"; projectId: string; token: string }
   | { type: "cursor"; docX: number | null; docY: number | null }
@@ -58,6 +88,10 @@ export type ClientMessage =
   | { type: "lock-request"; layerId: string }
   | { type: "lock-release"; layerId?: string }
   | { type: "layer-meta"; layerId: string; changes: LayerChanges }
+  | { type: "tile"; layerId: string; tx: number; ty: number; data: string }
+  | ({
+      type: "preview";
+    } & StrokePreviewInput)
   | { type: "project-updated" };
 
 export type ServerMessage =
@@ -65,10 +99,12 @@ export type ServerMessage =
       type: "welcome";
       connectionId: string;
       projectId: string;
+      epoch?: string;
       role: CollabRole;
       users: PresenceUser[];
       locks: LayerLock[];
       layerMeta: LayerMetaEntry[];
+      tiles: TileEntry[];
     }
   | { type: "presence"; users: PresenceUser[] }
   | { type: "locks"; locks: LayerLock[] }
@@ -86,6 +122,20 @@ export type ServerMessage =
       reason?: string;
     }
   | { type: "layer-meta"; layerId: string; changes: LayerChanges }
+  | { type: "tile" } & TileEntry
+  | {
+      type: "tile-ack";
+      layerId: string;
+      tx: number;
+      ty: number;
+      version: number;
+    }
+  | ({
+      type: "preview";
+      connectionId: string;
+      userId: string;
+      name: string;
+    } & StrokePreviewInput)
   | ({ type: "project-updated" } & ProjectUpdatedInfo)
   | { type: "error"; code?: string; message: string };
 

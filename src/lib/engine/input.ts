@@ -86,6 +86,10 @@ export class ViewportInput {
   readOnly = false;
   /** Called when a read-only viewer tries to use a drawing tool. */
   onReadOnly: (() => void) | null = null;
+  /** Optional collaboration hook for live in-progress stroke previews. */
+  onStrokePreview:
+    | ((phase: "start" | "move" | "end", docX: number, docY: number) => void)
+    | null = null;
 
   /** Rope visual state, read by the UI overlay while a rope stroke is active. */
   ropeActive = false;
@@ -832,6 +836,7 @@ export class ViewportInput {
       this.ropeActive = false;
       this.onRope();
       this.brush.cancel();
+      this.onStrokePreview?.("end", 0, 0);
       this.onChange();
     }
 
@@ -878,6 +883,7 @@ export class ViewportInput {
     event.preventDefault();
     if (!started) return;
 
+    this.onStrokePreview?.("start", docPoint.docX, docPoint.docY);
     this.fillStabPoint(event, isPen, false);
     this.stabilizer.configure(this.brush.stabilization);
     this.stabilizer.begin(this.scratchStabPoint);
@@ -935,6 +941,7 @@ export class ViewportInput {
         point.tiltX,
         point.tiltY,
       );
+      this.onStrokePreview?.("move", docPoint.docX, docPoint.docY);
     }
   }
 
@@ -971,6 +978,7 @@ export class ViewportInput {
     this.ropeActive = false;
     this.onRope();
     this.brush.end();
+    this.onStrokePreview?.("end", 0, 0);
     this.releasePointerCapture(pointerId);
   }
 

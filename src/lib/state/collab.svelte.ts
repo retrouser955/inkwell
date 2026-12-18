@@ -7,6 +7,9 @@ import {
   type LayerLock,
   type PresenceUser,
   type ProjectUpdatedInfo,
+  type RemoteStrokePreview,
+  type StrokePreviewInput,
+  type TileEntry,
 } from "$lib/collab/protocol";
 
 export type CollabStatus =
@@ -39,6 +42,7 @@ export class CollabState {
   status = $state<CollabStatus>("disconnected");
   projectId = $state("");
   connectionId = $state("");
+  epoch = $state("");
   role = $state<CollabRole | null>(null);
   users = $state.raw<PresenceUser[]>([]);
   locks = $state.raw<LayerLock[]>([]);
@@ -52,9 +56,16 @@ export class CollabState {
     null;
   onProjectUpdated: ((info: ProjectUpdatedInfo) => void) | null = null;
   onLockDenied: ((message: string) => void) | null = null;
+  onTile: ((tile: TileEntry) => void) | null = null;
+  onTileAck:
+    | ((layerId: string, tx: number, ty: number, version: number) => void)
+    | null = null;
+  onPreview: (() => void) | null = null;
 
   /** Remote cursors keyed by connection id (self excluded). */
   readonly cursors = new Map<string, CursorPosition>();
+  /** In-progress remote stroke trails keyed by connection id. */
+  readonly previews = new Map<string, RemoteStrokePreview>();
 
   private socket: WebSocket | null = null;
   private intent: {
@@ -119,6 +130,7 @@ export class CollabState {
     this.lastActiveLayer = null;
     this.lastCursorVisible = false;
     this.onCursor?.();
+    this.onPreview?.();
   }
 
   sendCursor(docX: number | null, docY: number | null): void {
@@ -162,6 +174,17 @@ export class CollabState {
     const sanitized = parseLayerChanges(changes);
     if (!sanitized) return;
     this.send({ type: "layer-meta", layerId, changes: sanitized });
+  }
+
+  sendTile(layerId: string, tx: number, ty: number, data: string): void {
+    if (this.status !== "connected" || this.role === "viewer") return;
+    if (!layerId || !data) return;
+    this.send({ type: "tile", layerId, tx, ty, data });
+  }
+
+  sendPreview(input: StrokePreviewInput): void {
+    if (this.status !== "connected" || this.role === "viewer") return;
+    this.send({ type: "preview", ...input });
   }
 
   notifyProjectUpdated(): void {
@@ -229,6 +252,7 @@ export class CollabState {
       this.lastActiveLayer = null;
       this.lastCursorVisible = false;
       this.onCursor?.();
+      this.onPreview?.();
 
       if (!this.intent) {
         this.status = "disconnected";
@@ -271,10 +295,12 @@ export class CollabState {
 
   private resetSession(): void {
     this.connectionId = "";
+    this.epoch = "";
     this.role = null;
     this.users = [];
     this.locks = [];
     this.cursors.clear();
+    this.previews.clear();
   }
 
   private handleMessage(raw: string): void {
@@ -297,6 +323,7 @@ export class CollabState {
 
         this.connectionId = connectionId;
         this.projectId = readString(message.projectId) || this.projectId;
+        this.epoch = readString(message.epoch);
         this.role = role;
         this.users = parsePresenceList(message.users);
         this.locks = parseLockList(message.locks);
@@ -317,13 +344,28 @@ export class CollabState {
           const changes = parseLayerChanges(record?.changes);
           if (layerId && changes) this.onLayerMeta?.(layerId, changes);
         }
+
+        const tiles = Array.isArray(message.tiles) ? message.tiles : [];
+        for (const entry of tiles) {
+          const tile = parseTile(entry);
+          if (tile) this.onTile?.(tile);
+        }
         return;
       }
 
       case "presence": {
         this.users = parsePresenceList(message.users);
         this.syncCursorsFromUsers();
+        const present = new Set(this.users.map((user) => user.connectionId));
+        let previewsChanged = false;
+        for (const connectionId of [...this.previews.keys()]) {
+          if (!present.has(connectionId)) {
+            this.previews.delete(connectionId);
+            previewsChanged = true;
+          }
+        }
         this.onCursor?.();
+        if (previewsChanged) this.onPreview?.();
         return;
       }
 
@@ -367,6 +409,95 @@ export class CollabState {
         const layerId = readString(message.layerId);
         const changes = parseLayerChanges(message.changes);
         if (layerId && changes) this.onLayerMeta?.(layerId, changes);
+        return;
+      }
+
+      case "tile": {
+        const tile = parseTile(message);
+        if (tile) this.onTile?.(tile);
+        return;
+      }
+
+      case "tile-ack": {
+        const layerId = readString(message.layerId);
+        const tx = message.tx;
+        const ty = message.ty;
+        const version = message.version;
+        if (
+          layerId &&
+          typeof tx === "number" &&
+          Number.isInteger(tx) &&
+          typeof ty === "number" &&
+          Number.isInteger(ty) &&
+          typeof version === "number" &&
+          Number.isFinite(version)
+        ) {
+          this.onTileAck?.(layerId, tx, ty, version);
+        }
+        return;
+      }
+
+      case "preview": {
+        const connectionId = readString(message.connectionId);
+        if (!connectionId || connectionId === this.connectionId) return;
+
+        if (message.active !== true) {
+          if (this.previews.delete(connectionId)) this.onPreview?.();
+          return;
+        }
+
+        const docX = message.docX;
+        const docY = message.docY;
+        if (
+          typeof docX !== "number" ||
+          typeof docY !== "number" ||
+          !Number.isFinite(docX) ||
+          !Number.isFinite(docY)
+        ) {
+          return;
+        }
+
+        const layerId = readString(message.layerId) || null;
+        const color = /^#[0-9a-fA-F]{6}$/.test(readString(message.color))
+          ? readString(message.color)
+          : "#79a9ff";
+        const size =
+          typeof message.size === "number" &&
+          Number.isFinite(message.size) &&
+          message.size > 0
+            ? Math.min(8192, message.size)
+            : 4;
+        const erasing = message.erasing === true;
+        const name = readString(message.name) || "Collaborator";
+        const userId = readString(message.userId) || connectionId;
+
+        let preview = this.previews.get(connectionId);
+        if (!preview) {
+          preview = {
+            layerId,
+            connectionId,
+            userId,
+            name,
+            color,
+            size,
+            erasing,
+            points: [],
+          };
+          this.previews.set(connectionId, preview);
+        }
+        preview.layerId = layerId;
+        preview.name = name;
+        preview.color = color;
+        preview.size = size;
+        preview.erasing = erasing;
+
+        const points = preview.points;
+        const last = points[points.length - 1];
+        if (!last || last.docX !== docX || last.docY !== docY) {
+          points.push({ docX, docY });
+          if (points.length > 256) points.shift();
+        }
+        this.onPreview?.();
         return;
       }
 
@@ -436,6 +567,32 @@ function parsePresenceList(value: unknown): PresenceUser[] {
     });
   }
   return users;
+}
+
+function parseTile(value: unknown): TileEntry | null {
+  const record = asRecord(value);
+  if (!record) return null;
+  const layerId = readString(record.layerId);
+  const tx = record.tx;
+  const ty = record.ty;
+  const version = record.version;
+  const data = readString(record.data);
+  if (
+    !layerId ||
+    !data ||
+    typeof tx !== "number" ||
+    !Number.isInteger(tx) ||
+    tx < 0 ||
+    typeof ty !== "number" ||
+    !Number.isInteger(ty) ||
+    ty < 0 ||
+    typeof version !== "number" ||
+    !Number.isFinite(version) ||
+    version < 0
+  ) {
+    return null;
+  }
+  return { layerId, tx, ty, version, data };
 }
 
 function parseLockList(value: unknown): LayerLock[] {

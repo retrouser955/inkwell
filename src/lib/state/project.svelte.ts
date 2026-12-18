@@ -253,6 +253,10 @@ export class ProjectState {
   }
 
   private handleDocumentChange(): void {
+    // Remote collaborator tiles/metadata repaint locally but should not mark
+    // this user's project dirty or trigger another cloud save/notify loop.
+    if (this.document?.changeIsRemote) return;
+
     this.changeVersion++;
     this.dirty = true;
 

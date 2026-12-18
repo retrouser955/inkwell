@@ -157,9 +157,12 @@ async function handleHello(client, message) {
   let room = rooms.get(projectId);
   if (!room) {
     room = {
+      epoch: randomUUID(),
       clients: new Map(),
       locks: new Map(),
       layerMeta: new Map(),
+      tiles: new Map(),
+      tileSeq: 0,
     };
     rooms.set(projectId, room);
   }
@@ -170,6 +173,7 @@ async function handleHello(client, message) {
     type: "welcome",
     connectionId: client.connectionId,
     projectId,
+    epoch: room.epoch,
     role: client.role,
     users: presenceList(room),
     locks: lockList(room),
@@ -177,6 +181,7 @@ async function handleHello(client, message) {
       layerId,
       changes,
     })),
+    tiles: [...room.tiles.values()],
   });
 
   broadcast(
@@ -295,14 +300,97 @@ function handleRoomMessage(client, message) {
     }
 
     case "layer-meta": {
+      if (client.role === "viewer") return;
       const layerId =
         typeof message.layerId === "string" ? message.layerId : "";
       if (!layerId) return;
+      if (!canEditLayer(room, client, layerId)) return;
       const changes = sanitizeLayerChanges(message.changes);
       if (!changes) return;
       const existing = room.layerMeta.get(layerId);
       room.layerMeta.set(layerId, { ...existing, ...changes });
       broadcast(room, { type: "layer-meta", layerId, changes }, client.connectionId);
+      return;
+    }
+
+    case "tile": {
+      if (client.role === "viewer") return;
+      const layerId =
+        typeof message.layerId === "string" ? message.layerId : "";
+      const tx = message.tx;
+      const ty = message.ty;
+      const data = message.data;
+      if (
+        !layerId ||
+        !Number.isInteger(tx) ||
+        !Number.isInteger(ty) ||
+        tx < 0 ||
+        ty < 0 ||
+        tx > 4096 ||
+        ty > 4096 ||
+        !isBase64Tile(data)
+      ) {
+        return;
+      }
+      if (!canEditLayer(room, client, layerId)) return;
+
+      const entry = {
+        layerId,
+        tx,
+        ty,
+        version: ++room.tileSeq,
+        data,
+      };
+      room.tiles.set(`${layerId}:${tx}:${ty}`, entry);
+      broadcast(room, { type: "tile", ...entry }, client.connectionId);
+      send(client, {
+        type: "tile-ack",
+        layerId,
+        tx,
+        ty,
+        version: entry.version,
+      });
+      return;
+    }
+
+    case "preview": {
+      if (client.role === "viewer") return;
+      const layerId =
+        typeof message.layerId === "string" && message.layerId.length > 0
+          ? message.layerId
+          : null;
+      if (layerId && !canEditLayer(room, client, layerId)) return;
+      const active = message.active === true;
+      const docX = typeof message.docX === "number" && Number.isFinite(message.docX) ? message.docX : 0;
+      const docY = typeof message.docY === "number" && Number.isFinite(message.docY) ? message.docY : 0;
+      const color = /^#[0-9a-fA-F]{6}$/.test(message.color || "")
+        ? message.color
+        : "#79a9ff";
+      const size =
+        typeof message.size === "number" &&
+        Number.isFinite(message.size) &&
+        message.size > 0
+          ? Math.min(8192, message.size)
+          : 4;
+      const erasing = message.erasing === true;
+
+      broadcast(
+        room,
+        {
+          type: "preview",
+          connectionId: client.connectionId,
+          userId: client.user.id,
+          name: displayName(client.user),
+          layerId,
+          docX,
+          docY,
+          color,
+          size,
+          erasing,
+          active,
+        },
+        client.connectionId,
+      );
       return;
     }
 
@@ -480,6 +568,21 @@ function lockList(room) {
 function displayName(user) {
   return (
     user.name || (user.username ? `@${user.username}` : "") || "Collaborator"
+  );
+}
+
+function canEditLayer(room, client, layerId) {
+  const lock = room.locks.get(layerId);
+  return !lock || lock.connectionId === client.connectionId;
+}
+
+function isBase64Tile(value) {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= 2_000_000 &&
+    value.length % 4 === 0 &&
+    /^[A-Za-z0-9+/]+={0,2}$/.test(value)
   );
 }
 
