@@ -656,9 +656,11 @@ export class BrushEngine {
         drawHeight,
       );
     } else {
-      context.save();
-      context.translate(stampDocX, stampDocY);
-      context.rotate(rotation);
+      // The stroke buffer context stays at identity between stamps, so set
+      // the stamp matrix directly instead of save/rotate/restore per stamp.
+      const cos = Math.cos(rotation);
+      const sin = Math.sin(rotation);
+      context.setTransform(cos, sin, -sin, cos, stampDocX, stampDocY);
       context.drawImage(
         tint,
         -drawWidth * 0.5,
@@ -666,7 +668,7 @@ export class BrushEngine {
         drawWidth,
         drawHeight,
       );
-      context.restore();
+      context.setTransform(1, 0, 0, 1, 0, 0);
     }
     context.globalAlpha = 1;
   }

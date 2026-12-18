@@ -347,6 +347,18 @@ export class Canvas2DRenderer implements Renderer {
   private devicePixelRatio = 1;
   private dirty = false;
   private frameId: number | null = null;
+  private shadowCanvas: OffscreenCanvas | null = null;
+  private shadowContext: OffscreenCanvasRenderingContext2D | null = null;
+  private shadowKeyA = 0;
+  private shadowKeyB = 0;
+  private shadowKeyC = 0;
+  private shadowKeyD = 0;
+  private shadowKeyWidth = 0;
+  private shadowKeyHeight = 0;
+  private shadowKeyDpr = 0;
+  private shadowPadPx = 0;
+  private shadowMinPx = 0;
+  private shadowMinPy = 0;
   private antsTimer: number | null = null;
   private antsOffset = 0;
   private antsVersion = -1;
@@ -357,7 +369,10 @@ export class Canvas2DRenderer implements Renderer {
     document: Document,
     viewport: Viewport,
   ) {
-    const context = canvas.getContext("2d", { alpha: false });
+    const context = canvas.getContext("2d", {
+      alpha: false,
+      desynchronized: true,
+    });
     if (!context) {
       throw new Error("Canvas 2D context is not available.");
     }
@@ -438,6 +453,9 @@ export class Canvas2DRenderer implements Renderer {
     this.buffers = null;
     this.compositeValid = false;
     this.previewActive = false;
+    this.shadowCanvas = null;
+    this.shadowContext = null;
+    this.shadowKeyDpr = 0;
   }
 
   private readonly onVisibilityChange = () => {
@@ -776,7 +794,110 @@ export class Canvas2DRenderer implements Renderer {
     const m = this.viewport.matrix;
     const width = this.document.width;
     const height = this.document.height;
+    const dpr = this.devicePixelRatio;
 
+    if (
+      this.shadowCanvas &&
+      this.shadowContext &&
+      this.shadowKeyA === m.a &&
+      this.shadowKeyB === m.b &&
+      this.shadowKeyC === m.c &&
+      this.shadowKeyD === m.d &&
+      this.shadowKeyWidth === width &&
+      this.shadowKeyHeight === height &&
+      this.shadowKeyDpr === dpr
+    ) {
+      context.drawImage(
+        this.shadowCanvas,
+        m.e + (this.shadowMinPx - this.shadowPadPx) / dpr,
+        m.f + (this.shadowMinPy - this.shadowPadPx) / dpr,
+        this.shadowCanvas.width / dpr,
+        this.shadowCanvas.height / dpr,
+      );
+      return;
+    }
+
+    // Linear (translation-free) screen-space quad in device pixels. The
+    // blurred shadow is isotropic, so it only needs rebuilding when zoom,
+    // rotation, document size, or DPR changes; panning and stroke frames reuse
+    // the cached bitmap.
+    const p1x = m.a * width * dpr;
+    const p1y = m.b * width * dpr;
+    const p2x = m.c * height * dpr;
+    const p2y = m.d * height * dpr;
+    const p3x = p1x + p2x;
+    const p3y = p1y + p2y;
+    const minPx = Math.min(0, p1x, p2x, p3x);
+    const maxPx = Math.max(0, p1x, p2x, p3x);
+    const minPy = Math.min(0, p1y, p2y, p3y);
+    const maxPy = Math.max(0, p1y, p2y, p3y);
+    const padPx = SHADOW_BLUR + Math.abs(SHADOW_OFFSET_Y) + 4;
+    const pixelWidth = Math.ceil(maxPx - minPx + padPx * 2);
+    const pixelHeight = Math.ceil(maxPy - minPy + padPx * 2);
+    const maxDeviceDim =
+      Math.max(this.screenWidth, this.screenHeight) * dpr + padPx * 2;
+    const maxDeviceArea =
+      Math.max(1, this.screenWidth * dpr * this.screenHeight * dpr) * 2;
+
+    if (
+      pixelWidth <= maxDeviceDim &&
+      pixelHeight <= maxDeviceDim &&
+      pixelWidth * pixelHeight <= maxDeviceArea
+    ) {
+      this.shadowKeyA = m.a;
+      this.shadowKeyB = m.b;
+      this.shadowKeyC = m.c;
+      this.shadowKeyD = m.d;
+      this.shadowKeyWidth = width;
+      this.shadowKeyHeight = height;
+      this.shadowKeyDpr = dpr;
+      this.shadowPadPx = padPx;
+      this.shadowMinPx = minPx;
+      this.shadowMinPy = minPy;
+
+      if (
+        !this.shadowCanvas ||
+        this.shadowCanvas.width !== pixelWidth ||
+        this.shadowCanvas.height !== pixelHeight
+      ) {
+        this.shadowCanvas = new OffscreenCanvas(pixelWidth, pixelHeight);
+        this.shadowContext = this.shadowCanvas.getContext("2d");
+      }
+
+      const shadowContext = this.shadowContext;
+      if (shadowContext) {
+        shadowContext.setTransform(1, 0, 0, 1, 0, 0);
+        shadowContext.clearRect(0, 0, pixelWidth, pixelHeight);
+        shadowContext.shadowColor = "rgba(0, 0, 0, 0.55)";
+        shadowContext.shadowBlur = SHADOW_BLUR;
+        shadowContext.shadowOffsetY = SHADOW_OFFSET_Y;
+        const offsetX = -minPx + padPx;
+        const offsetY = -minPy + padPx;
+        shadowContext.beginPath();
+        shadowContext.moveTo(offsetX, offsetY);
+        shadowContext.lineTo(p1x + offsetX, p1y + offsetY);
+        shadowContext.lineTo(p3x + offsetX, p3y + offsetY);
+        shadowContext.lineTo(p2x + offsetX, p2y + offsetY);
+        shadowContext.closePath();
+        shadowContext.fillStyle = BACKGROUND_COLOR;
+        shadowContext.fill();
+        shadowContext.shadowColor = "transparent";
+        shadowContext.shadowBlur = 0;
+        shadowContext.shadowOffsetY = 0;
+
+        context.drawImage(
+          this.shadowCanvas,
+          m.e + (minPx - padPx) / dpr,
+          m.f + (minPy - padPx) / dpr,
+          pixelWidth / dpr,
+          pixelHeight / dpr,
+        );
+        return;
+      }
+    }
+
+    // Zoomed far enough that the quad is much larger than the viewport: draw
+    // directly so the canvas stays bounded.
     const x0 = m.e;
     const y0 = m.f;
     const x1 = m.a * width + m.e;
