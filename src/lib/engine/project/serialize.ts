@@ -41,6 +41,12 @@ export async function encodeLayerPng(layer: Layer): Promise<Uint8Array> {
     return cached.bytes;
   }
 
+  // Defensive for canvases created outside createLayer(): convertToBlob
+  // requires an existing rendering context.
+  if (!layer.canvas.getContext("2d")) {
+    throw new Error("Could not create a 2D context for the layer.");
+  }
+
   const blob = await layer.canvas.convertToBlob({ type: "image/png" });
   const bytes = new Uint8Array(await blob.arrayBuffer());
   pngCache.set(layer, { version: layer.dirtyVersion, bytes });

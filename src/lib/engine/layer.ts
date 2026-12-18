@@ -59,14 +59,15 @@ export function createLayer(
   options: LayerOptions,
 ): Layer {
   const canvas = new OffscreenCanvas(width, height);
+  // Always attach a 2D context, even for transparent layers that are never
+  // painted before saving: OffscreenCanvas.convertToBlob() throws when no
+  // rendering context has been created yet.
+  const context = canvas.getContext("2d");
   const fill = options.fill ?? null;
 
-  if (fill !== null) {
-    const context = canvas.getContext("2d");
-    if (context) {
-      context.fillStyle = fill;
-      context.fillRect(0, 0, width, height);
-    }
+  if (fill !== null && context) {
+    context.fillStyle = fill;
+    context.fillRect(0, 0, width, height);
   }
 
   return {
