@@ -114,29 +114,43 @@ export class StrokeEntry implements HistoryEntry {
   private readonly layerId: string;
   private readonly rect: Rect;
   private readonly before: ImageData;
-  private readonly after: ImageData;
+  private after: ImageData | null;
 
   constructor(
     document: Document,
     layerId: string,
     rect: Rect,
     before: ImageData,
-    after: ImageData,
+    after: ImageData | null = null,
   ) {
     this.document = document;
     this.layerId = layerId;
     this.rect = rect;
     this.before = before;
     this.after = after;
-    this.bytes = before.data.byteLength + after.data.byteLength;
+    // The after snapshot is captured lazily on first undo. Account for both
+    // snapshots up front so the history cap stays conservative.
+    this.bytes = before.data.byteLength * 2;
   }
 
   undo(): void {
+    if (this.after === null) {
+      const layer = this.document.getLayer(this.layerId);
+      const context = layer?.canvas.getContext("2d");
+      if (context) {
+        this.after = context.getImageData(
+          this.rect.x,
+          this.rect.y,
+          this.rect.width,
+          this.rect.height,
+        );
+      }
+    }
     this.restore(this.before);
   }
 
   redo(): void {
-    this.restore(this.after);
+    if (this.after !== null) this.restore(this.after);
   }
 
   private restore(image: ImageData): void {

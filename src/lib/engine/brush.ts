@@ -74,10 +74,6 @@ export class BrushEngine {
   private toolTempSize = 0;
   private layerBackupCanvas: OffscreenCanvas | null = null;
   private layerBackupContext: OffscreenCanvasRenderingContext2D | null = null;
-  private commitCanvas: OffscreenCanvas | null = null;
-  private commitContext: OffscreenCanvasRenderingContext2D | null = null;
-  private commitWidth = 0;
-  private commitHeight = 0;
 
   private active = false;
   private previousDocX = 0;
@@ -393,59 +389,34 @@ export class BrushEngine {
         rect.height,
       );
 
-      let after: ImageData | null = null;
-      if (this.ensureCommitTemp(rect.width, rect.height)) {
-        const temp = this.commitCanvas;
-        const tempContext = this.commitContext;
-        if (temp && tempContext) {
-          tempContext.save();
-          tempContext.setTransform(1, 0, 0, 1, 0, 0);
-          tempContext.globalAlpha = 1;
-          tempContext.globalCompositeOperation = "source-over";
-          tempContext.clearRect(0, 0, rect.width, rect.height);
-          tempContext.drawImage(
-            layer.canvas,
-            rect.x,
-            rect.y,
-            rect.width,
-            rect.height,
-            0,
-            0,
-            rect.width,
-            rect.height,
-          );
-          tempContext.globalAlpha = clamp01(this.document.strokeOpacity);
-          tempContext.globalCompositeOperation = this.commitOperation(layer);
-          tempContext.drawImage(
-            strokeCanvas,
-            rect.x,
-            rect.y,
-            rect.width,
-            rect.height,
-            0,
-            0,
-            rect.width,
-            rect.height,
-          );
-          tempContext.restore();
-          after = tempContext.getImageData(
-            0,
-            0,
-            rect.width,
-            rect.height,
-          );
-        }
-      }
+      // Drawing the stroke straight onto the layer with the same alpha and
+      // operation matches the old copy-to-temp-and-replace path, without the
+      // extra full-rect copy and putImageData upload.
+      layerContext.save();
+      layerContext.setTransform(1, 0, 0, 1, 0, 0);
+      layerContext.globalAlpha = clamp01(this.document.strokeOpacity);
+      layerContext.globalCompositeOperation = this.commitOperation(layer);
+      layerContext.drawImage(
+        strokeCanvas,
+        rect.x,
+        rect.y,
+        rect.width,
+        rect.height,
+        rect.x,
+        rect.y,
+        rect.width,
+        rect.height,
+      );
+      layerContext.restore();
 
-      if (after) {
-        layerContext.putImageData(after, rect.x, rect.y);
-        markLayerDirty(layer);
-        this.document.notifyPixelsChanged(layer.id, rect);
-        this.history.push(
-          new StrokeEntry(this.document, layer.id, rect, before, after),
-        );
-        committed = true;
-      }
+      markLayerDirty(layer);
+      this.document.notifyPixelsChanged(layer.id, rect);
+      // The after-state is captured lazily on first undo, so committing does
+      // not read the dirty rect back a second time.
+      this.history.push(
+        new StrokeEntry(this.document, layer.id, rect, before),
+      );
+      committed = true;
     }
 
     this.document.strokeActive = false;
@@ -749,26 +720,6 @@ export class BrushEngine {
     this.layerBackupCanvas = new OffscreenCanvas(width, height);
     this.layerBackupContext = this.layerBackupCanvas.getContext("2d");
     return this.layerBackupContext !== null;
-  }
-
-  private ensureCommitTemp(width: number, height: number): boolean {
-    if (
-      this.commitCanvas &&
-      this.commitContext &&
-      this.commitWidth >= width &&
-      this.commitHeight >= height
-    ) {
-      return true;
-    }
-
-    this.commitWidth = Math.max(width, this.commitWidth);
-    this.commitHeight = Math.max(height, this.commitHeight);
-    this.commitCanvas = new OffscreenCanvas(
-      this.commitWidth,
-      this.commitHeight,
-    );
-    this.commitContext = this.commitCanvas.getContext("2d");
-    return this.commitContext !== null;
   }
 
   private directTempSize(): number {
@@ -1106,14 +1057,8 @@ export class BrushEngine {
         rect.width,
         rect.height,
       );
-      const after = layerContext.getImageData(
-        rect.x,
-        rect.y,
-        rect.width,
-        rect.height,
-      );
       this.history.push(
-        new StrokeEntry(this.document, layer.id, rect, before, after),
+        new StrokeEntry(this.document, layer.id, rect, before),
       );
     }
 
