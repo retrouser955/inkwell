@@ -420,7 +420,12 @@ export class BrushEngine {
       layerContext.restore();
 
       markLayerDirty(layer);
-      this.document.notifyPixelsChanged(layer.id, rect);
+      this.document.notifyPixelsChanged(
+        layer.id,
+        rect,
+        this.document.strokeTiles,
+        this.document.strokeTileCount,
+      );
       // The after-state is captured lazily on first undo, so committing does
       // not read the dirty rect back a second time.
       this.history.push(
@@ -1080,7 +1085,14 @@ export class BrushEngine {
     const backupContext = this.layerBackupContext;
 
     markLayerDirty(layer);
-    if (rect) this.document.notifyPixelsChanged(layer.id, rect);
+    if (rect) {
+      this.document.notifyPixelsChanged(
+        layer.id,
+        rect,
+        this.document.strokeTiles,
+        this.document.strokeTileCount,
+      );
+    }
 
     if (layerContext && backupContext && rect) {
       const before = backupContext.getImageData(

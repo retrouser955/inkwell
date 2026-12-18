@@ -46,10 +46,13 @@ export class Selection {
 
   private outlineVersion = -1;
   private outline: Float32Array = EMPTY_OUTLINE;
+  /** Region of the scratch canvas that may still hold drawn pixels. */
+  private tempDirtyRect: Rect | null = null;
 
   private wandBuffers: {
     visited: Uint8Array;
     mask: Uint8ClampedArray;
+    words: Uint32Array;
     image: ImageData;
   } | null = null;
   private wandStack = new Int32Array(0);
@@ -122,8 +125,9 @@ export class Selection {
     draw: (context: OffscreenCanvasRenderingContext2D) => void,
     mode: SelectMode = "replace",
     record = true,
+    hint: SelectionBounds | null = null,
   ): boolean {
-    const shapeBounds = this.drawShape(draw);
+    const shapeBounds = this.drawShape(draw, hint);
     return this.combineShape(shapeBounds, mode, record);
   }
 
@@ -178,7 +182,8 @@ export class Selection {
     if (!oldBounds) return false;
 
     const rect = toRect(oldBounds);
-    const before = this.readRegion(rect);
+    const capture = record && this.history !== null;
+    const before = capture ? this.readRegion(rect) : null;
 
     const context = this.maskContext;
     context.save();
@@ -186,13 +191,16 @@ export class Selection {
     context.globalAlpha = 1;
     context.globalCompositeOperation = "source-over";
     context.filter = "none";
-    context.clearRect(0, 0, this.width, this.height);
+    // The bounds are tight around alpha > 0, so the rest of the mask is empty.
+    context.clearRect(rect.x, rect.y, rect.width, rect.height);
     context.restore();
 
     this.bounds = null;
-    const after = this.readRegion(rect);
     this.notify();
-    this.record("Deselect", rect, before, after, oldBounds, null, record);
+    if (before) {
+      const after = this.readRegion(rect);
+      this.record("Deselect", rect, before, after, oldBounds, null, record);
+    }
     return true;
   }
 
@@ -528,11 +536,30 @@ export class Selection {
     context.drawImage(this.temp, 0, 0);
     context.restore();
 
-    const after = this.readRegion(rect);
-    const newBounds = boundsFromImage(after, 0, 0);
+    const after = record ? this.readRegion(rect) : null;
+    let newBounds: SelectionBounds | null;
+    if (beforeBounds && after === null) {
+      // Flipping is an exact pixel mirror, so the bounds mirror exactly.
+      newBounds =
+        axis === "h"
+          ? {
+              x: this.width - beforeBounds.x - beforeBounds.w,
+              y: beforeBounds.y,
+              w: beforeBounds.w,
+              h: beforeBounds.h,
+            }
+          : {
+              x: beforeBounds.x,
+              y: this.height - beforeBounds.y - beforeBounds.h,
+              w: beforeBounds.w,
+              h: beforeBounds.h,
+            };
+    } else {
+      newBounds = after ? boundsFromImage(after, 0, 0) : beforeBounds;
+    }
     this.bounds = newBounds;
     this.notify();
-    if (record && before) {
+    if (record && before && after) {
       this.record(
         "Flip Selection",
         rect,
@@ -581,6 +608,7 @@ export class Selection {
     ).data;
     const buffers = this.ensureWandBuffers();
     const result = buffers.mask;
+    const resultWords = buffers.words;
     const visited = buffers.visited;
 
     result.fill(0);
@@ -621,14 +649,28 @@ export class Selection {
 
     if (!contiguous) {
       for (let row = 0; row < height; row++) {
+        const rowBase = row * width;
+        let dataIndex = rowBase * 4;
+        let rowMin = -1;
+        let rowMax = -1;
         for (let column = 0; column < width; column++) {
-          if (!matches(column, row)) continue;
-          writeSelected(result, column, row, width);
-          if (column < minX) minX = column;
-          if (column > maxX) maxX = column;
-          if (row < minY) minY = row;
-          if (row > maxY) maxY = row;
+          if (
+            Math.abs(data[dataIndex] - seedR) <= limit &&
+            Math.abs(data[dataIndex + 1] - seedG) <= limit &&
+            Math.abs(data[dataIndex + 2] - seedB) <= limit &&
+            Math.abs(data[dataIndex + 3] - seedA) <= limit
+          ) {
+            resultWords[rowBase + column] = 0xffffffff;
+            if (rowMin < 0) rowMin = column;
+            rowMax = column;
+          }
+          dataIndex += 4;
         }
+        if (rowMin < 0) continue;
+        if (rowMin < minX) minX = rowMin;
+        if (rowMax > maxX) maxX = rowMax;
+        if (row < minY) minY = row;
+        maxY = row;
       }
     } else {
       const queueRow = (row: number, left: number, right: number): void => {
@@ -672,9 +714,10 @@ export class Selection {
           right++;
         }
 
+        const rowBase = spanY * width;
         for (let column = left; column <= right; column++) {
-          visited[spanY * width + column] = 1;
-          writeSelected(result, column, spanY, width);
+          visited[rowBase + column] = 1;
+          resultWords[rowBase + column] = 0xffffffff;
         }
         if (left < minX) minX = left;
         if (right > maxX) maxX = right;
@@ -695,7 +738,18 @@ export class Selection {
       h: maxY - minY + 1,
     };
 
-    this.tempContext.putImageData(buffers.image, 0, 0);
+    // Only copy the touched region back into the scratch shape canvas.
+    this.clearTempRegion();
+    this.tempContext.putImageData(
+      buffers.image,
+      0,
+      0,
+      shapeBounds.x,
+      shapeBounds.y,
+      shapeBounds.w,
+      shapeBounds.h,
+    );
+    this.tempDirtyRect = toRect(shapeBounds);
     return this.combineShape(shapeBounds, mode, record);
   }
 
@@ -747,6 +801,7 @@ export class Selection {
 
   private drawShape(
     draw: (context: OffscreenCanvasRenderingContext2D) => void,
+    hint: SelectionBounds | null = null,
   ): SelectionBounds | null {
     const context = this.tempContext;
     context.save();
@@ -754,14 +809,45 @@ export class Selection {
     context.globalAlpha = 1;
     context.globalCompositeOperation = "source-over";
     context.filter = "none";
-    context.clearRect(0, 0, this.width, this.height);
+    if (this.tempDirtyRect) {
+      context.clearRect(
+        this.tempDirtyRect.x,
+        this.tempDirtyRect.y,
+        this.tempDirtyRect.width,
+        this.tempDirtyRect.height,
+      );
+    }
     context.fillStyle = "#ffffff";
     context.strokeStyle = "#ffffff";
     draw(context);
     context.restore();
 
-    const image = context.getImageData(0, 0, this.width, this.height);
-    return boundsFromImage(image, 0, 0);
+    let scanX = 0;
+    let scanY = 0;
+    let scanWidth = this.width;
+    let scanHeight = this.height;
+    if (hint) {
+      // Callers know the geometric bounds; scan a small padded region around
+      // them instead of the whole document, covering antialiased edges.
+      const pad = 2;
+      const left = Math.max(0, Math.floor(hint.x) - pad);
+      const top = Math.max(0, Math.floor(hint.y) - pad);
+      const right = Math.min(this.width, Math.ceil(hint.x + hint.w) + pad);
+      const bottom = Math.min(this.height, Math.ceil(hint.y + hint.h) + pad);
+      if (right <= left || bottom <= top) {
+        this.tempDirtyRect = null;
+        return null;
+      }
+      scanX = left;
+      scanY = top;
+      scanWidth = right - left;
+      scanHeight = bottom - top;
+    }
+
+    const image = context.getImageData(scanX, scanY, scanWidth, scanHeight);
+    const bounds = boundsFromImage(image, scanX, scanY);
+    this.tempDirtyRect = bounds ? toRect(bounds) : null;
+    return bounds;
   }
 
   /**
@@ -789,44 +875,66 @@ export class Selection {
         ? toRect(unionBounds(oldBounds, shapeBounds))
         : toRect(shapeBounds ?? (oldBounds as SelectionBounds));
 
-    const before = this.readRegion(region);
-    this.combine(mode);
+    const captureBefore = record && this.history !== null;
+    const before = captureBefore ? this.readRegion(region) : null;
+    this.combine(mode, region, shapeBounds);
     const after = this.readRegion(region);
     const newBounds = boundsFromImage(after, region.x, region.y);
 
     this.bounds = newBounds;
     this.notify();
-    this.record(
-      modeLabel(mode),
-      region,
-      before,
-      after,
-      oldBounds,
-      newBounds,
-      record,
-    );
+    if (before) {
+      this.record(
+        modeLabel(mode),
+        region,
+        before,
+        after,
+        oldBounds,
+        newBounds,
+        record,
+      );
+    }
     return true;
   }
 
-  private combine(mode: SelectMode): void {
+  private combine(
+    mode: SelectMode,
+    region: Rect,
+    shapeBounds: SelectionBounds | null,
+  ): void {
     const context = this.maskContext;
     context.save();
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.globalAlpha = 1;
     context.filter = "none";
+    context.beginPath();
+    context.rect(region.x, region.y, region.width, region.height);
+    context.clip();
 
-    if (mode === "replace") {
-      context.clearRect(0, 0, this.width, this.height);
+    if (mode === "replace" || (mode === "intersect" && !shapeBounds)) {
       context.globalCompositeOperation = "source-over";
-    } else if (mode === "add") {
-      context.globalCompositeOperation = "source-over";
+      context.clearRect(region.x, region.y, region.width, region.height);
+    } else if (mode === "intersect") {
+      context.globalCompositeOperation = "destination-in";
     } else if (mode === "subtract") {
       context.globalCompositeOperation = "destination-out";
     } else {
-      context.globalCompositeOperation = "destination-in";
+      context.globalCompositeOperation = "source-over";
     }
 
-    context.drawImage(this.temp, 0, 0);
+    if (shapeBounds) {
+      context.drawImage(
+        this.temp,
+        shapeBounds.x,
+        shapeBounds.y,
+        shapeBounds.w,
+        shapeBounds.h,
+        shapeBounds.x,
+        shapeBounds.y,
+        shapeBounds.w,
+        shapeBounds.h,
+      );
+    }
     context.restore();
   }
 
@@ -862,6 +970,21 @@ export class Selection {
     );
   }
 
+  /** Clears pixels left in the scratch shape canvas by earlier operations. */
+  private clearTempRegion(): void {
+    const rect = this.tempDirtyRect;
+    if (!rect) return;
+    const context = this.tempContext;
+    context.save();
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.globalAlpha = 1;
+    context.globalCompositeOperation = "source-over";
+    context.filter = "none";
+    context.clearRect(rect.x, rect.y, rect.width, rect.height);
+    context.restore();
+    this.tempDirtyRect = null;
+  }
+
   private notify(): void {
     this.version++;
     this.outlineVersion = -1;
@@ -895,6 +1018,7 @@ export class Selection {
   private ensureWandBuffers(): {
     visited: Uint8Array;
     mask: Uint8ClampedArray;
+    words: Uint32Array;
     image: ImageData;
   } {
     const pixels = this.width * this.height;
@@ -903,6 +1027,7 @@ export class Selection {
       this.wandBuffers = {
         visited: new Uint8Array(pixels),
         mask,
+        words: new Uint32Array(mask.buffer),
         image: new ImageData(mask, this.width, this.height),
       };
     }
@@ -1139,6 +1264,10 @@ export class Selection {
       downWidth,
       downHeight,
     ).data;
+    context.save();
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.clearRect(0, 0, downWidth, downHeight);
+    context.restore();
 
     const gridOriginX = Math.floor((bounds.x - 2) / 2);
     const gridOriginY = Math.floor((bounds.y - 2) / 2);
@@ -1421,11 +1550,30 @@ function mapFeatherBounds(
 /** Bounds of alpha > 0 in a document-sized mask canvas. */
 export function scanMaskBounds(
   canvas: OffscreenCanvas,
+  hint: { x: number; y: number; w: number; h: number } | null = null,
 ): SelectionBounds | null {
   const context = canvas.getContext("2d");
   if (!context) return null;
-  const image = context.getImageData(0, 0, canvas.width, canvas.height);
-  return boundsFromImage(image, 0, 0);
+
+  let x = 0;
+  let y = 0;
+  let width = canvas.width;
+  let height = canvas.height;
+  if (hint) {
+    const pad = 2;
+    const left = Math.max(0, Math.floor(hint.x) - pad);
+    const top = Math.max(0, Math.floor(hint.y) - pad);
+    const right = Math.min(canvas.width, Math.ceil(hint.x + hint.w) + pad);
+    const bottom = Math.min(canvas.height, Math.ceil(hint.y + hint.h) + pad);
+    if (right <= left || bottom <= top) return null;
+    x = left;
+    y = top;
+    width = right - left;
+    height = bottom - top;
+  }
+
+  const image = context.getImageData(x, y, width, height);
+  return boundsFromImage(image, x, y);
 }
 
 function boundsFromImage(
@@ -1451,16 +1599,15 @@ function boundsFromImage(
 
   for (let y = 0; y < height; y++) {
     const row = y * width;
-    let rowMin = -1;
-    let rowMax = -1;
-    for (let x = 0; x < width; x++) {
-      if (words[row + x] >>> 24 === 0) continue;
-      if (rowMin < 0) rowMin = x;
-      rowMax = x;
-    }
-    if (rowMin < 0) continue;
-    if (rowMin < minX) minX = rowMin;
-    if (rowMax > maxX) maxX = rowMax;
+    // Only the first and last non-empty columns matter per row, so scan in
+    // from both edges and skip the interior entirely.
+    let left = 0;
+    while (left < width && words[row + left] >>> 24 === 0) left++;
+    if (left === width) continue;
+    let right = width - 1;
+    while (right > left && words[row + right] >>> 24 === 0) right--;
+    if (left < minX) minX = left;
+    if (right > maxX) maxX = right;
     if (y < minY) minY = y;
     maxY = y;
   }
@@ -1472,19 +1619,6 @@ function boundsFromImage(
     w: maxX - minX + 1,
     h: maxY - minY + 1,
   };
-}
-
-function writeSelected(
-  mask: Uint8ClampedArray,
-  x: number,
-  y: number,
-  width: number,
-): void {
-  const index = (y * width + x) * 4;
-  mask[index] = 255;
-  mask[index + 1] = 255;
-  mask[index + 2] = 255;
-  mask[index + 3] = 255;
 }
 
 function copyAlphaInto(

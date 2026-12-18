@@ -62,6 +62,10 @@ export class SelectTool {
   /** Pair buffer: x0, y0, x1, y1, ... Grows by doubling. */
   private lassoPoints = new Float32Array(INITIAL_LASSO_POINTS * 2);
   private lassoCount = 0;
+  private lassoMinX = 0;
+  private lassoMinY = 0;
+  private lassoMaxX = 0;
+  private lassoMaxY = 0;
 
   constructor(
     document: Document,
@@ -195,15 +199,24 @@ export class SelectTool {
     if (shape === "lasso") {
       if (pointCount < 3) return;
 
-      this.document.applySelectionShape((context) => {
-        context.beginPath();
-        context.moveTo(points[0], points[1]);
-        for (let i = 1; i < pointCount; i++) {
-          context.lineTo(points[i * 2], points[i * 2 + 1]);
-        }
-        context.closePath();
-        context.fill();
-      }, mode);
+      this.document.applySelectionShape(
+        (context) => {
+          context.beginPath();
+          context.moveTo(points[0], points[1]);
+          for (let i = 1; i < pointCount; i++) {
+            context.lineTo(points[i * 2], points[i * 2 + 1]);
+          }
+          context.closePath();
+          context.fill();
+        },
+        mode,
+        {
+          x: this.lassoMinX,
+          y: this.lassoMinY,
+          w: this.lassoMaxX - this.lassoMinX,
+          h: this.lassoMaxY - this.lassoMinY,
+        },
+      );
       return;
     }
 
@@ -214,19 +227,28 @@ export class SelectTool {
       const radiusY = Math.abs(currentDocY - startDocY) * 0.5;
       if (radiusX < 0.5 || radiusY < 0.5) return;
 
-      this.document.applySelectionShape((context) => {
-        context.beginPath();
-        context.ellipse(
-          centerX,
-          centerY,
-          radiusX,
-          radiusY,
-          0,
-          0,
-          Math.PI * 2,
-        );
-        context.fill();
-      }, mode);
+      this.document.applySelectionShape(
+        (context) => {
+          context.beginPath();
+          context.ellipse(
+            centerX,
+            centerY,
+            radiusX,
+            radiusY,
+            0,
+            0,
+            Math.PI * 2,
+          );
+          context.fill();
+        },
+        mode,
+        {
+          x: centerX - radiusX,
+          y: centerY - radiusY,
+          w: radiusX * 2,
+          h: radiusY * 2,
+        },
+      );
       return;
     }
 
@@ -236,9 +258,13 @@ export class SelectTool {
     const height = Math.abs(currentDocY - startDocY);
     if (width < 1 || height < 1) return;
 
-    this.document.applySelectionShape((context) => {
-      context.fillRect(left, top, width, height);
-    }, mode);
+    this.document.applySelectionShape(
+      (context) => {
+        context.fillRect(left, top, width, height);
+      },
+      mode,
+      { x: left, y: top, w: width, h: height },
+    );
   }
 
   /** Drops the current gesture without changing the selection. */
@@ -280,6 +306,17 @@ export class SelectTool {
 
     this.lassoPoints[this.lassoCount * 2] = docX;
     this.lassoPoints[this.lassoCount * 2 + 1] = docY;
+    if (this.lassoCount === 0) {
+      this.lassoMinX = docX;
+      this.lassoMaxX = docX;
+      this.lassoMinY = docY;
+      this.lassoMaxY = docY;
+    } else {
+      if (docX < this.lassoMinX) this.lassoMinX = docX;
+      if (docX > this.lassoMaxX) this.lassoMaxX = docX;
+      if (docY < this.lassoMinY) this.lassoMinY = docY;
+      if (docY > this.lassoMaxY) this.lassoMaxY = docY;
+    }
     this.lassoCount++;
   }
 }

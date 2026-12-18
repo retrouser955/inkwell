@@ -12,10 +12,8 @@
     TileEncoder,
     base64ToBytes,
     bytesToBase64,
-    clampDocRect,
     tileKey,
     tileRange,
-    unionDocRect,
   } from "$lib/collab/tiles";
   import { collab } from "$lib/state/collab.svelte";
   import { BrushEngine } from "$lib/engine/brush";
@@ -107,7 +105,8 @@
 
   const tileEncoder = new TileEncoder();
   const tileVersions = new Map<string, number>();
-  const pendingTiles = new Map<string, Rect>();
+  /** Pending local tiles per layer, packed as (ty << 16) | tx. */
+  const pendingTiles = new Map<string, Set<number>>();
   let tileFlushTimer: ReturnType<typeof setTimeout> | null = null;
   let tileFlushRunning = false;
   let tileFlushAgain = false;
@@ -424,15 +423,41 @@
     }, 12);
   }
 
-  function queueLayerTiles(doc: Document, layerId: string, rect: Rect): void {
+  function queueLayerTiles(
+    doc: Document,
+    layerId: string,
+    rect: Rect,
+    tiles: Int32Array | null,
+    tileCount: number,
+  ): void {
     if (!project.cloud) return;
-    const clamped = clampDocRect(rect, doc.width, doc.height);
-    if (!clamped) return;
-    const existing = pendingTiles.get(layerId);
-    if (!existing) {
-      pendingTiles.set(layerId, clamped);
+
+    let set = pendingTiles.get(layerId);
+    if (!set) {
+      set = new Set<number>();
+      pendingTiles.set(layerId, set);
+    }
+
+    if (tiles && tileCount > 0) {
+      // Strokes report the exact tile indices they touched.
+      const cols = doc.tileColumnCount;
+      for (let i = 0; i < tileCount; i++) {
+        const index = tiles[i];
+        const ty = Math.floor(index / cols);
+        const tx = index - ty * cols;
+        set.add((ty << 16) | tx);
+      }
     } else {
-      pendingTiles.set(layerId, unionDocRect(existing, clamped));
+      const range = tileRange(rect, doc.width, doc.height);
+      if (!range) {
+        if (set.size === 0) pendingTiles.delete(layerId);
+        return;
+      }
+      for (let ty = range.ty0; ty <= range.ty1; ty++) {
+        for (let tx = range.tx0; tx <= range.tx1; tx++) {
+          set.add((ty << 16) | tx);
+        }
+      }
     }
     scheduleTileFlush();
   }
@@ -455,7 +480,7 @@
         const entries = [...pendingTiles.entries()];
         pendingTiles.clear();
 
-        for (const [layerId, rect] of entries) {
+        for (const [layerId, tileSet] of entries) {
           if (!workspace || workspace.document !== doc) return;
           if (!collab.connected) {
             pendingTiles.clear();
@@ -464,28 +489,26 @@
 
           const layer = doc.getLayer(layerId);
           if (!layer) continue;
-          const range = tileRange(rect, doc.width, doc.height);
-          if (!range) continue;
 
-          for (let ty = range.ty0; ty <= range.ty1; ty++) {
-            for (let tx = range.tx0; tx <= range.tx1; tx++) {
-              if (!collab.connected || workspace?.document !== doc) return;
-              let bytes: Uint8Array;
-              try {
-                bytes = await tileEncoder.encode(
-                  layer.canvas,
-                  tx,
-                  ty,
-                  doc.width,
-                  doc.height,
-                );
-              } catch (error) {
-                console.warn("[collab] Could not encode a tile:", error);
-                continue;
-              }
-              if (!collab.connected || workspace?.document !== doc) return;
-              collab.sendTile(layerId, tx, ty, bytesToBase64(bytes));
+          for (const packed of tileSet) {
+            if (!collab.connected || workspace?.document !== doc) return;
+            const tx = packed & 0xffff;
+            const ty = packed >>> 16;
+            let bytes: Uint8Array;
+            try {
+              bytes = await tileEncoder.encode(
+                layer.canvas,
+                tx,
+                ty,
+                doc.width,
+                doc.height,
+              );
+            } catch (error) {
+              console.warn("[collab] Could not encode a tile:", error);
+              continue;
             }
+            if (!collab.connected || workspace?.document !== doc) return;
+            collab.sendTile(layerId, tx, ty, bytesToBase64(bytes));
           }
         }
       }
@@ -748,9 +771,13 @@
         tools.setTool(toolBeforeTransform);
       }
     });
-    const unsubscribePixels = inkDocument.onPixelsChanged((layerId, rect) => {
-      if (project.cloud) queueLayerTiles(inkDocument, layerId, rect);
-    });
+    const unsubscribePixels = inkDocument.onPixelsChanged(
+      (layerId, rect, tiles, tileCount) => {
+        if (project.cloud) {
+          queueLayerTiles(inkDocument, layerId, rect, tiles, tileCount);
+        }
+      },
+    );
 
     const historyManager = new History(inkDocument, () => {
       canUndo = historyManager.canUndo;

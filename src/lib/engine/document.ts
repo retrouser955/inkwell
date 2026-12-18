@@ -53,6 +53,8 @@ export type LayerProperties = Partial<
 
 export const MAX_LAYERS = 20;
 const CANVAS_BYTES_PER_PIXEL = 4;
+/** Must match the collaboration tile size in `collab/tiles.ts`. */
+const STROKE_TILE_SIZE = 128;
 
 /** Layer data used when constructing a document that was loaded from a file. */
 export interface DocumentLayerInit {
@@ -114,7 +116,12 @@ export class Document {
   private readonly noticeListeners = new Set<(message: string) => void>();
   private readonly transformListeners = new Set<(active: boolean) => void>();
   private readonly pixelListeners = new Set<
-    (layerId: string, rect: Rect) => void
+    (
+      layerId: string,
+      rect: Rect,
+      tiles: Int32Array | null,
+      tileCount: number,
+    ) => void
   >();
   private nextLayerId = 0;
   private nextLayerNumber = 1;
@@ -139,6 +146,12 @@ export class Document {
     width: 0,
     height: 0,
   };
+  /** Exact 128px tile grid indices touched by the active stroke. */
+  private tileCols = 0;
+  private tileRows = 0;
+  private tileMarks: Uint8Array | null = null;
+  private tileList: Int32Array | null = null;
+  private tileCount = 0;
 
   constructor(width = 2048, height = 2048, init?: DocumentInit) {
     this.width = width;
@@ -234,6 +247,10 @@ export class Document {
     this.selectionPreview = null;
     this.strokeOpacity = 1;
     this.strokeErases = false;
+    this.strokeDirtyValid = false;
+    this.tileCount = 0;
+    this.tileMarks = null;
+    this.tileList = null;
 
     this.changeListeners.clear();
     this.noticeListeners.clear();
@@ -309,7 +326,12 @@ export class Document {
    * Used by collaboration tile sync; remote tile application does not emit.
    */
   onPixelsChanged(
-    listener: (layerId: string, rect: Rect) => void,
+    listener: (
+      layerId: string,
+      rect: Rect,
+      tiles: Int32Array | null,
+      tileCount: number,
+    ) => void,
   ): () => void {
     this.pixelListeners.add(listener);
     return () => {
@@ -317,10 +339,27 @@ export class Document {
     };
   }
 
-  notifyPixelsChanged(layerId: string, rect: Rect): void {
+  /**
+   * Reports a committed pixel edit. `tiles`/`tileCount` optionally carry the
+   * exact 128px tile indices touched by a stroke (row-major in a
+   * `tileCols`-wide grid); listeners must read them before returning.
+   */
+  notifyPixelsChanged(
+    layerId: string,
+    rect: Rect,
+    tiles: Int32Array | null = null,
+    tileCount = 0,
+  ): void {
     if (rect.width <= 0 || rect.height <= 0) return;
     this.externalPixelVersion++;
-    for (const listener of this.pixelListeners) listener(layerId, rect);
+    for (const listener of this.pixelListeners) {
+      listener(layerId, rect, tiles, tileCount);
+    }
+  }
+
+  /** Exact tile count in the document's tile grid. */
+  get tileColumnCount(): number {
+    return Math.ceil(this.width / STROKE_TILE_SIZE);
   }
 
   /**
@@ -340,12 +379,13 @@ export class Document {
       this.strokeDirtyMaxX = maxX;
       this.strokeDirtyMaxY = maxY;
       this.strokeDirtyValid = true;
-      return;
+    } else {
+      if (minX < this.strokeDirtyMinX) this.strokeDirtyMinX = minX;
+      if (minY < this.strokeDirtyMinY) this.strokeDirtyMinY = minY;
+      if (maxX > this.strokeDirtyMaxX) this.strokeDirtyMaxX = maxX;
+      if (maxY > this.strokeDirtyMaxY) this.strokeDirtyMaxY = maxY;
     }
-    if (minX < this.strokeDirtyMinX) this.strokeDirtyMinX = minX;
-    if (minY < this.strokeDirtyMinY) this.strokeDirtyMinY = minY;
-    if (maxX > this.strokeDirtyMaxX) this.strokeDirtyMaxX = maxX;
-    if (maxY > this.strokeDirtyMaxY) this.strokeDirtyMaxY = maxY;
+    this.markStrokeTiles(minX, minY, maxX, maxY);
   }
 
   /** Returns the clamped pending stroke rect and clears it, or null when empty. */
@@ -369,6 +409,72 @@ export class Document {
 
   clearStrokeDirty(): void {
     this.strokeDirtyValid = false;
+    if (this.tileMarks && this.tileList) {
+      for (let i = 0; i < this.tileCount; i++) {
+        this.tileMarks[this.tileList[i]] = 0;
+      }
+    }
+    this.tileCount = 0;
+  }
+
+  /** Exact tiles touched so far by the active stroke, or null. */
+  get strokeTiles(): Int32Array | null {
+    return this.tileCount > 0 ? this.tileList : null;
+  }
+
+  get strokeTileCount(): number {
+    return this.tileCount;
+  }
+
+  private markStrokeTiles(
+    minX: number,
+    minY: number,
+    maxX: number,
+    maxY: number,
+  ): void {
+    if (!this.tileMarks || !this.tileList) {
+      this.tileCols = Math.ceil(this.width / STROKE_TILE_SIZE);
+      this.tileRows = Math.ceil(this.height / STROKE_TILE_SIZE);
+      const total = this.tileCols * this.tileRows;
+      this.tileMarks = new Uint8Array(total);
+      this.tileList = new Int32Array(total);
+    }
+    if (
+      maxX <= 0 ||
+      maxY <= 0 ||
+      minX >= this.width ||
+      minY >= this.height ||
+      maxX <= minX ||
+      maxY <= minY
+    ) {
+      return;
+    }
+
+    const tx0 = Math.max(0, Math.floor(minX / STROKE_TILE_SIZE));
+    const ty0 = Math.max(0, Math.floor(minY / STROKE_TILE_SIZE));
+    const tx1 = Math.min(
+      this.tileCols - 1,
+      Math.floor(maxX / STROKE_TILE_SIZE),
+    );
+    const ty1 = Math.min(
+      this.tileRows - 1,
+      Math.floor(maxY / STROKE_TILE_SIZE),
+    );
+    if (tx1 < tx0 || ty1 < ty0) return;
+
+    const marks = this.tileMarks;
+    const list = this.tileList;
+    const cols = this.tileCols;
+    for (let ty = ty0; ty <= ty1; ty++) {
+      const row = ty * cols;
+      for (let tx = tx0; tx <= tx1; tx++) {
+        const index = row + tx;
+        if (marks[index] === 0) {
+          marks[index] = 1;
+          list[this.tileCount++] = index;
+        }
+      }
+    }
   }
 
   /** Subscribes to short user-facing refusals such as locked layers. */
@@ -515,7 +621,12 @@ export class Document {
       if (maskContext) {
         maskContext.fillStyle = "#ffffff";
         maskContext.fillRect(drawX, drawY, drawWidth, drawHeight);
-        newBounds = scanMaskBounds(mask);
+        newBounds = scanMaskBounds(mask, {
+          x: drawX,
+          y: drawY,
+          w: drawWidth,
+          h: drawHeight,
+        });
 
         maskRect = unionSelectionRects(
           oldBounds,
@@ -898,9 +1009,10 @@ export class Document {
   applySelectionShape(
     draw: (context: OffscreenCanvasRenderingContext2D) => void,
     mode: SelectMode = "replace",
+    hint: SelectionBounds | null = null,
   ): boolean {
     this.ensureTransformCommitted();
-    return this.selection.applyShape(draw, mode);
+    return this.selection.applyShape(draw, mode, true, hint);
   }
 
   /**
@@ -1257,7 +1369,12 @@ export class Document {
       return false;
     }
     newMaskContext.drawImage(clipboard.canvas, pasteX, pasteY);
-    const newMaskBounds = scanMaskBounds(newMask);
+    const newMaskBounds = scanMaskBounds(newMask, {
+      x: pasteX,
+      y: pasteY,
+      w: clipboard.width,
+      h: clipboard.height,
+    });
 
     const oldBounds = this.selection.bounds;
     const maskRect = unionSelectionRects(
@@ -1641,7 +1758,7 @@ export class Document {
     );
     newMaskContext.drawImage(croppedMask, 0, 0);
 
-    const newMaskBounds = scanMaskBounds(newMask);
+    const newMaskBounds = scanMaskBounds(newMask, newBounds);
     const maskUnion = clampRect(
       newMaskBounds
         ? unionRects(floating.srcRect, {
