@@ -439,10 +439,7 @@ export class Canvas2DRenderer implements Renderer {
     document: Document,
     viewport: Viewport,
   ) {
-    const context = canvas.getContext("2d", {
-      alpha: false,
-      desynchronized: true,
-    });
+    const context = canvas.getContext("2d", { alpha: false });
     if (!context) {
       throw new Error("Canvas 2D context is not available.");
     }
@@ -696,7 +693,9 @@ export class Canvas2DRenderer implements Renderer {
 
   /**
    * Redraws only the screen-space area covered by the composite region changed
-   * since the previous frame. The cached shadow is static and stays untouched.
+   * since the previous frame. An integer, axis-aligned device-pixel clip keeps
+   * the Canvas2D clip cheap (no antialiased path layer) and lets the cached
+   * shadow stay intact outside the clip.
    */
   private drawPartial(
     context: CanvasRenderingContext2D,
@@ -705,25 +704,38 @@ export class Canvas2DRenderer implements Renderer {
     dpr: number,
   ): void {
     const document = this.document;
-    // Expand by one document pixel to hide antialiased clip seams and clamp
-    // to the document so the shadow outside its edge is never painted over.
     const left = Math.max(0, Math.floor(this.docDirtyMinX) - 1);
     const top = Math.max(0, Math.floor(this.docDirtyMinY) - 1);
     const right = Math.min(document.width, Math.ceil(this.docDirtyMaxX) + 1);
     const bottom = Math.min(document.height, Math.ceil(this.docDirtyMaxY) + 1);
     if (right <= left || bottom <= top) return;
 
-    context.save();
-    context.setTransform(
-      dpr * m.a,
-      dpr * m.b,
-      dpr * m.c,
-      dpr * m.d,
-      dpr * m.e,
-      dpr * m.f,
+    // Screen-space bounding box of the dirty document rect (handles rotation).
+    const x0 = m.a * left + m.c * top + m.e;
+    const y0 = m.b * left + m.d * top + m.f;
+    const x1 = m.a * right + m.c * top + m.e;
+    const y1 = m.b * right + m.d * top + m.f;
+    const x2 = m.a * right + m.c * bottom + m.e;
+    const y2 = m.b * right + m.d * bottom + m.f;
+    const x3 = m.a * left + m.c * bottom + m.e;
+    const y3 = m.b * left + m.d * bottom + m.f;
+    const pad = 2;
+    const minX = Math.max(0, Math.floor((Math.min(x0, x1, x2, x3) - pad) * dpr));
+    const minY = Math.max(0, Math.floor((Math.min(y0, y1, y2, y3) - pad) * dpr));
+    const maxX = Math.min(
+      Math.round(this.screenWidth * dpr),
+      Math.ceil((Math.max(x0, x1, x2, x3) + pad) * dpr),
     );
+    const maxY = Math.min(
+      Math.round(this.screenHeight * dpr),
+      Math.ceil((Math.max(y0, y1, y2, y3) + pad) * dpr),
+    );
+    if (maxX <= minX || maxY <= minY) return;
+
+    context.save();
+    context.setTransform(1, 0, 0, 1, 0, 0);
     context.beginPath();
-    context.rect(left, top, right - left, bottom - top);
+    context.rect(minX, minY, maxX - minX, maxY - minY);
     context.clip();
 
     context.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -731,6 +743,7 @@ export class Canvas2DRenderer implements Renderer {
     context.globalCompositeOperation = "source-over";
     context.fillStyle = BACKGROUND_COLOR;
     context.fillRect(0, 0, this.screenWidth, this.screenHeight);
+    this.drawShadow(context);
 
     context.setTransform(
       dpr * m.a,
