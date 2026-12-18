@@ -1098,22 +1098,30 @@ export class Document {
     markLayerDirty(layer);
     this.notifyPixelsChanged(layer.id, rect);
 
-    const after = context.getImageData(
-      rect.x,
-      rect.y,
-      rect.width,
-      rect.height,
-    );
+    let after: ImageData | null = null;
+    const captureAfter = (): ImageData => {
+      if (!after) {
+        after = context.getImageData(
+          rect.x,
+          rect.y,
+          rect.width,
+          rect.height,
+        );
+      }
+      return after;
+    };
     this.pushHistory(
       new DocumentEditEntry(
         "Clear Selection",
-        before.data.byteLength + after.data.byteLength,
+        before.data.byteLength * 2,
         () => {
+          captureAfter();
           context.putImageData(before, rect.x, rect.y);
           markLayerDirty(layer);
           this.notifyPixelsChanged(layer.id, rect);
         },
         () => {
+          if (!after) return;
           context.putImageData(after, rect.x, rect.y);
           markLayerDirty(layer);
           this.notifyPixelsChanged(layer.id, rect);
@@ -1185,22 +1193,30 @@ export class Document {
     markLayerDirty(layer);
     this.notifyPixelsChanged(layer.id, rect);
 
-    const after = context.getImageData(
-      rect.x,
-      rect.y,
-      rect.width,
-      rect.height,
-    );
+    let after: ImageData | null = null;
+    const captureAfter = (): ImageData => {
+      if (!after) {
+        after = context.getImageData(
+          rect.x,
+          rect.y,
+          rect.width,
+          rect.height,
+        );
+      }
+      return after;
+    };
     this.pushHistory(
       new DocumentEditEntry(
         "Fill Selection",
-        before.data.byteLength + after.data.byteLength,
+        before.data.byteLength * 2,
         () => {
+          captureAfter();
           context.putImageData(before, rect.x, rect.y);
           markLayerDirty(layer);
           this.notifyPixelsChanged(layer.id, rect);
         },
         () => {
+          if (!after) return;
           context.putImageData(after, rect.x, rect.y);
           markLayerDirty(layer);
           this.notifyPixelsChanged(layer.id, rect);
@@ -1288,22 +1304,30 @@ export class Document {
     markLayerDirty(layer);
     this.notifyPixelsChanged(layer.id, rect);
 
-    const after = context.getImageData(
-      rect.x,
-      rect.y,
-      rect.width,
-      rect.height,
-    );
+    let after: ImageData | null = null;
+    const captureAfter = (): ImageData => {
+      if (!after) {
+        after = context.getImageData(
+          rect.x,
+          rect.y,
+          rect.width,
+          rect.height,
+        );
+      }
+      return after;
+    };
     this.pushHistory(
       new DocumentEditEntry(
         "Cut Selection",
-        before.data.byteLength + after.data.byteLength,
+        before.data.byteLength * 2,
         () => {
+          captureAfter();
           context.putImageData(before, rect.x, rect.y);
           markLayerDirty(layer);
           this.notifyPixelsChanged(layer.id, rect);
         },
         () => {
+          if (!after) return;
           context.putImageData(after, rect.x, rect.y);
           markLayerDirty(layer);
           this.notifyPixelsChanged(layer.id, rect);
@@ -1711,13 +1735,6 @@ export class Document {
     markLayerDirty(layer);
     this.notifyPixelsChanged(layer.id, union);
 
-    const layerAfter = layerContext.getImageData(
-      union.x,
-      union.y,
-      union.width,
-      union.height,
-    );
-
     const croppedMask = new OffscreenCanvas(
       floating.srcRect.w,
       floating.srcRect.h,
@@ -1778,12 +1795,6 @@ export class Document {
       maskUnion.height,
     );
     this.selection.replaceMask(newMask, newMaskBounds);
-    const maskAfter = selectionContext.getImageData(
-      maskUnion.x,
-      maskUnion.y,
-      maskUnion.width,
-      maskUnion.height,
-    );
 
     this.pushHistory(
       new TransformEntry(
@@ -1791,10 +1802,8 @@ export class Document {
         floating.layerId,
         union,
         layerBefore,
-        layerAfter,
         maskUnion,
         maskBefore,
-        maskAfter,
         floating.srcRect,
         newMaskBounds,
       ),
@@ -2107,11 +2116,11 @@ class TransformEntry implements HistoryEntry {
   private readonly layerId: string;
   private readonly layerRect: Rect;
   private readonly layerBefore: ImageData;
-  private readonly layerAfter: ImageData;
+  private layerAfter: ImageData | null = null;
   private readonly selection: Selection;
   private readonly maskRect: Rect;
   private readonly maskBefore: ImageData;
-  private readonly maskAfter: ImageData;
+  private maskAfter: ImageData | null = null;
   private readonly beforeMaskBounds: { x: number; y: number; w: number; h: number };
   private readonly afterMaskBounds: {
     x: number;
@@ -2125,10 +2134,8 @@ class TransformEntry implements HistoryEntry {
     layerId: string,
     layerRect: Rect,
     layerBefore: ImageData,
-    layerAfter: ImageData,
     maskRect: Rect,
     maskBefore: ImageData,
-    maskAfter: ImageData,
     beforeMaskBounds: { x: number; y: number; w: number; h: number },
     afterMaskBounds: {
       x: number;
@@ -2141,21 +2148,41 @@ class TransformEntry implements HistoryEntry {
     this.layerId = layerId;
     this.layerRect = layerRect;
     this.layerBefore = layerBefore;
-    this.layerAfter = layerAfter;
     this.selection = document.selection;
     this.maskRect = maskRect;
     this.maskBefore = maskBefore;
-    this.maskAfter = maskAfter;
     this.beforeMaskBounds = beforeMaskBounds;
     this.afterMaskBounds = afterMaskBounds;
+    // The after snapshots are captured lazily on first undo; count both
+    // snapshots up front so the history cap stays conservative.
     this.bytes =
-      layerBefore.data.byteLength +
-      layerAfter.data.byteLength +
-      maskBefore.data.byteLength +
-      maskAfter.data.byteLength;
+      (layerBefore.data.byteLength + maskBefore.data.byteLength) * 2;
   }
 
   undo(): void {
+    if (!this.layerAfter) {
+      const layer = this.document.getLayer(this.layerId);
+      const context = layer?.canvas.getContext("2d");
+      if (context) {
+        this.layerAfter = context.getImageData(
+          this.layerRect.x,
+          this.layerRect.y,
+          this.layerRect.width,
+          this.layerRect.height,
+        );
+      }
+    }
+    if (!this.maskAfter) {
+      const context = this.selection.mask.getContext("2d");
+      if (context) {
+        this.maskAfter = context.getImageData(
+          this.maskRect.x,
+          this.maskRect.y,
+          this.maskRect.width,
+          this.maskRect.height,
+        );
+      }
+    }
     this.restoreLayer(this.layerBefore);
     this.selection.restoreRegion(
       this.maskBefore,
@@ -2165,12 +2192,14 @@ class TransformEntry implements HistoryEntry {
   }
 
   redo(): void {
-    this.restoreLayer(this.layerAfter);
-    this.selection.restoreRegion(
-      this.maskAfter,
-      this.maskRect,
-      this.afterMaskBounds,
-    );
+    if (this.layerAfter) this.restoreLayer(this.layerAfter);
+    if (this.maskAfter) {
+      this.selection.restoreRegion(
+        this.maskAfter,
+        this.maskRect,
+        this.afterMaskBounds,
+      );
+    }
   }
 
   private restoreLayer(image: ImageData): void {
