@@ -1,24 +1,26 @@
 <script lang="ts">
   interface Props {
-    screenX: number;
-    screenY: number;
     diameter: number;
     visible: boolean;
+    element?: HTMLDivElement | null;
   }
 
-  let { screenX, screenY, diameter, visible }: Props = $props();
+  let { diameter, visible, element = $bindable(null) }: Props = $props();
 </script>
 
 {#if visible}
   <div
+    bind:this={element}
     class="cursor"
-    style={`left:${screenX}px; top:${screenY}px; width:${diameter}px; height:${diameter}px;`}
+    style={`width:${diameter}px; height:${diameter}px;`}
   ></div>
 {/if}
 
 <style>
   .cursor {
     position: absolute;
+    left: 0;
+    top: 0;
     border: 1.5px solid rgba(255, 255, 255, 0.9);
     border-radius: 50%;
     box-shadow:
@@ -26,5 +28,6 @@
       inset 0 0 0 1px rgba(0, 0, 0, 0.35);
     pointer-events: none;
     transform: translate(-50%, -50%);
+    will-change: transform;
   }
 </style>

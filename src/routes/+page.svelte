@@ -84,10 +84,9 @@
   let loupeActive = false;
 
   let cursor = $state({
-    screenX: 0,
-    screenY: 0,
     visible: false,
   });
+  let cursorElement = $state<HTMLDivElement | null>(null);
   let cursorFrame = 0;
   let pendingCursorScreenX = 0;
   let pendingCursorScreenY = 0;
@@ -363,11 +362,11 @@
     if (cursorFrame === 0) {
       cursorFrame = requestAnimationFrame(() => {
         cursorFrame = 0;
-        if (cursor.screenX !== pendingCursorScreenX) {
-          cursor.screenX = pendingCursorScreenX;
-        }
-        if (cursor.screenY !== pendingCursorScreenY) {
-          cursor.screenY = pendingCursorScreenY;
+        const element = cursorElement;
+        if (element) {
+          element.style.transform =
+            `translate(${pendingCursorScreenX}px, ${pendingCursorScreenY}px) ` +
+            "translate(-50%, -50%)";
         }
         if (cursor.visible !== pendingCursorVisible) {
           cursor.visible = pendingCursorVisible;
@@ -1860,17 +1859,25 @@
     return () => window.removeEventListener("keydown", onKeyDown);
   });
 
+  // The initial scratch document is created only when the gallery closes
+  // without opening a project, so launch does not allocate a blank workspace
+  // behind the gallery. Opening/creating a project mounts its own workspace
+  // first, which this effect then leaves alone.
+  $effect(() => {
+    const open = galleryOpen;
+    const canvas = canvasElement;
+    if (open || !canvas) return;
+
+    untrack(() => {
+      if (!workspace) {
+        mountWorkspace(canvas, new Document(2048, 2048), null);
+      }
+    });
+  });
+
   $effect(() => {
     const canvas = canvasElement;
     if (!canvas) return;
-
-    // Mounting reads reactive UI/collab state through initial sizing and
-    // overlay drawing. Keep those reads untracked so opening or closing the
-    // gallery (or a collaborator update) never reruns this startup effect and
-    // replaces the opened project with a fresh local scratch document.
-    untrack(() => {
-      mountWorkspace(canvas, new Document(2048, 2048), null);
-    });
 
     return () => {
       closeWorkspace();
@@ -1881,6 +1888,15 @@
       }
       toastMessage = "";
     };
+  });
+
+  $effect(() => {
+    // Apply the latest position whenever the cursor element is mounted.
+    const element = cursorElement;
+    if (!element) return;
+    element.style.transform =
+      `translate(${pendingCursorScreenX}px, ${pendingCursorScreenY}px) ` +
+      "translate(-50%, -50%)";
   });
 
   $effect(() => {
@@ -2179,8 +2195,7 @@
     {/if}
     <ToolSliders />
     <BrushCursor
-      screenX={cursor.screenX}
-      screenY={cursor.screenY}
+      bind:element={cursorElement}
       diameter={cursorDiameter}
       visible={cursor.visible}
     />

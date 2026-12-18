@@ -44,6 +44,8 @@ export class BrushEngine {
   private readonly strokeContext: OffscreenCanvasRenderingContext2D;
   private grainedContext: OffscreenCanvasRenderingContext2D | null = null;
   private clippedContext: OffscreenCanvasRenderingContext2D | null = null;
+  private cachedLayerCanvas: OffscreenCanvas | null = null;
+  private cachedLayerContext: OffscreenCanvasRenderingContext2D | null = null;
 
   private tipMask: TipMask | null = null;
   private tipMaskKind: TipKind | null = null;
@@ -150,6 +152,16 @@ export class BrushEngine {
     this.clippedContext =
       this.document.clippedStrokeCanvas.getContext("2d");
     return this.clippedContext;
+  }
+
+  /** Caches the active layer's 2D context across direct-tool stamps. */
+  private activeLayerContext(): OffscreenCanvasRenderingContext2D | null {
+    const canvas = this.document.activeLayer.canvas;
+    if (this.cachedLayerCanvas !== canvas) {
+      this.cachedLayerCanvas = canvas;
+      this.cachedLayerContext = canvas.getContext("2d");
+    }
+    return this.cachedLayerContext;
   }
 
   /** Returns false when the active layer refuses the stroke. */
@@ -788,7 +800,7 @@ export class BrushEngine {
     rotation: number,
     roundness: number,
   ): void {
-    const layerContext = this.document.activeLayer.canvas.getContext("2d");
+    const layerContext = this.activeLayerContext();
     const carried = this.carriedCanvas;
     const temp = this.toolTempCanvas;
     const tempContext = this.toolTempContext;
@@ -859,7 +871,7 @@ export class BrushEngine {
     rotation: number,
     roundness: number,
   ): void {
-    const layerContext = this.document.activeLayer.canvas.getContext("2d");
+    const layerContext = this.activeLayerContext();
     const temp = this.toolTempCanvas;
     const tempContext = this.toolTempContext;
     if (!layerContext || !temp || !tempContext) return;

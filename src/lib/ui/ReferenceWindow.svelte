@@ -53,6 +53,9 @@
 
   // --- Canvas drawing: coalesced through one rAF frame. -------------------
   let frame = 0;
+  let highQuality = false;
+  let qualityTimer: ReturnType<typeof setTimeout> | null = null;
+  const QUALITY_SETTLE_MS = 120;
 
   function requestDraw(): void {
     if (frame !== 0) return;
@@ -60,6 +63,18 @@
       frame = 0;
       draw();
     });
+  }
+
+  /** Draws with low smoothing during gestures, then redraws sharp when idle. */
+  function requestQualityDraw(): void {
+    highQuality = false;
+    requestDraw();
+    if (qualityTimer !== null) clearTimeout(qualityTimer);
+    qualityTimer = setTimeout(() => {
+      qualityTimer = null;
+      highQuality = true;
+      requestDraw();
+    }, QUALITY_SETTLE_MS);
   }
 
   function draw(): void {
@@ -94,7 +109,7 @@
     );
     context.scale(flip * zoom, zoom);
     context.imageSmoothingEnabled = true;
-    context.imageSmoothingQuality = "high";
+    context.imageSmoothingQuality = highQuality ? "high" : "low";
     try {
       context.drawImage(bitmap, -bitmap.width / 2, -bitmap.height / 2);
     } catch {
@@ -114,7 +129,7 @@
     reference.h;
     reference.minimized;
     canvasElement;
-    requestDraw();
+    requestQualityDraw();
   });
 
   $effect(() => {
@@ -122,6 +137,10 @@
       if (frame !== 0) {
         cancelAnimationFrame(frame);
         frame = 0;
+      }
+      if (qualityTimer !== null) {
+        clearTimeout(qualityTimer);
+        qualityTimer = null;
       }
     };
   });
@@ -195,7 +214,7 @@
 
   function restore(): void {
     references.update(reference.id, { minimized: false });
-    requestDraw();
+    requestQualityDraw();
   }
 
   function close(): void {

@@ -90,7 +90,9 @@ export class ProjectState {
     if (this.saving || this.fileBusy) {
       await this.waitForIdle();
     }
-    if (!this.document) return false;
+    // No workspace has been mounted yet (for example the gallery is still
+    // open at startup): there is nothing to save.
+    if (!this.document) return true;
     if (!this.dirty) return true;
     return this.saveNow();
   }

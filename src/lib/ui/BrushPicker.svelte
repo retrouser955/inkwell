@@ -29,6 +29,27 @@
     presets: getPresetsByCategory(group.category),
   }));
 
+  const previewRenderers = new Map<Element, () => void>();
+  let previewObserver: IntersectionObserver | null = null;
+
+  function ensurePreviewObserver(): IntersectionObserver {
+    if (!previewObserver) {
+      previewObserver = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            const render = previewRenderers.get(entry.target);
+            previewRenderers.delete(entry.target);
+            previewObserver?.unobserve(entry.target);
+            render?.();
+          }
+        },
+        { rootMargin: "200px" },
+      );
+    }
+    return previewObserver;
+  }
+
   function paintPreview(
     node: HTMLCanvasElement,
     presetId: string,
@@ -38,6 +59,56 @@
     node.height = preview.height;
     node.getContext("2d")?.drawImage(preview, 0, 0);
   }
+
+  /** Renders preset previews lazily as rows scroll into view. */
+  function previewAction(node: HTMLCanvasElement, presetId: string) {
+    let currentId = presetId;
+    let painted = false;
+    const render = () => {
+      if (painted) return;
+      painted = true;
+      paintPreview(node, currentId);
+    };
+
+    if (typeof IntersectionObserver === "undefined") {
+      render();
+      return {
+        update(nextId: string) {
+          currentId = nextId;
+          painted = false;
+          render();
+        },
+        destroy() {},
+      };
+    }
+
+    previewRenderers.set(node, render);
+    ensurePreviewObserver().observe(node);
+    return {
+      update(nextId: string) {
+        if (nextId === currentId) return;
+        currentId = nextId;
+        painted = false;
+        paintPreview(node, currentId);
+      },
+      destroy() {
+        previewRenderers.delete(node);
+        previewObserver?.unobserve(node);
+        if (previewRenderers.size === 0) {
+          previewObserver?.disconnect();
+          previewObserver = null;
+        }
+      },
+    };
+  }
+
+  $effect(() => {
+    return () => {
+      previewObserver?.disconnect();
+      previewObserver = null;
+      previewRenderers.clear();
+    };
+  });
 
   function select(presetId: string): void {
     tools.selectBrush(presetId);
@@ -61,7 +132,7 @@
             <span class="brush-name">{preset.name}</span>
             <canvas
               class="brush-preview"
-              use:paintPreview={preset.id}
+              use:previewAction={preset.id}
               aria-hidden="true"
             ></canvas>
           </button>
