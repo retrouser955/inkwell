@@ -105,6 +105,12 @@ export class Document {
   layerEditGuard: ((layerId: string) => string | null) | null = null;
   /** True only while emitChange runs for a remote collaborator update. */
   changeIsRemote = false;
+  /**
+   * Bumped when pixels change outside an active stroke's dirty tracking (remote
+   * tiles, layer operations), so incremental stroke composites fall back to a
+   * full rebuild.
+   */
+  externalPixelVersion = 0;
 
   private history: History | null = null;
   private readonly changeListeners = new Set<() => void>();
@@ -121,6 +127,18 @@ export class Document {
   /** Reused target and buffers for composite magic-wand sampling. */
   private wandCanvas: OffscreenCanvas | null = null;
   private wandBuffers: CompositeBuffers | null = null;
+  /** Dirty region touched by the active stroke since the last composite. */
+  private strokeDirtyValid = false;
+  private strokeDirtyMinX = 0;
+  private strokeDirtyMinY = 0;
+  private strokeDirtyMaxX = 0;
+  private strokeDirtyMaxY = 0;
+  private readonly strokeDirtyRect: Rect = {
+    x: 0,
+    y: 0,
+    width: 0,
+    height: 0,
+  };
 
   constructor(width = 2048, height = 2048, init?: DocumentInit) {
     this.width = width;
@@ -273,7 +291,56 @@ export class Document {
 
   notifyPixelsChanged(layerId: string, rect: Rect): void {
     if (rect.width <= 0 || rect.height <= 0) return;
+    this.externalPixelVersion++;
     for (const listener of this.pixelListeners) listener(layerId, rect);
+  }
+
+  /**
+   * Expands the dirty region the active stroke has touched since the renderer
+   * last composited, in document pixels. The renderer consumes it to update
+   * only that rectangle of the cached composite.
+   */
+  expandStrokeDirty(
+    minX: number,
+    minY: number,
+    maxX: number,
+    maxY: number,
+  ): void {
+    if (!this.strokeDirtyValid) {
+      this.strokeDirtyMinX = minX;
+      this.strokeDirtyMinY = minY;
+      this.strokeDirtyMaxX = maxX;
+      this.strokeDirtyMaxY = maxY;
+      this.strokeDirtyValid = true;
+      return;
+    }
+    if (minX < this.strokeDirtyMinX) this.strokeDirtyMinX = minX;
+    if (minY < this.strokeDirtyMinY) this.strokeDirtyMinY = minY;
+    if (maxX > this.strokeDirtyMaxX) this.strokeDirtyMaxX = maxX;
+    if (maxY > this.strokeDirtyMaxY) this.strokeDirtyMaxY = maxY;
+  }
+
+  /** Returns the clamped pending stroke rect and clears it, or null when empty. */
+  consumeStrokeDirtyRect(): Rect | null {
+    if (!this.strokeDirtyValid) return null;
+    this.strokeDirtyValid = false;
+
+    const x = Math.max(0, Math.floor(this.strokeDirtyMinX));
+    const y = Math.max(0, Math.floor(this.strokeDirtyMinY));
+    const right = Math.min(this.width, Math.ceil(this.strokeDirtyMaxX));
+    const bottom = Math.min(this.height, Math.ceil(this.strokeDirtyMaxY));
+    if (right <= x || bottom <= y) return null;
+
+    const rect = this.strokeDirtyRect;
+    rect.x = x;
+    rect.y = y;
+    rect.width = right - x;
+    rect.height = bottom - y;
+    return rect;
+  }
+
+  clearStrokeDirty(): void {
+    this.strokeDirtyValid = false;
   }
 
   /** Subscribes to short user-facing refusals such as locked layers. */
@@ -661,6 +728,7 @@ export class Document {
     context.drawImage(image, x, y, width, height);
     context.restore();
     markLayerDirty(layer);
+    this.externalPixelVersion++;
     this.changeIsRemote = true;
     try {
       this.emitChange();

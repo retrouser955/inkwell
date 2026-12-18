@@ -1,4 +1,5 @@
 import type { Document, Layer } from "./document";
+import type { Rect } from "./history";
 import { BLEND_MODES, blendToCompositeOperation } from "./layer";
 import type { Viewport } from "./viewport";
 
@@ -70,13 +71,45 @@ export function compositeDocument(
   buffers: CompositeBuffers,
   background: string | null = null,
 ): void {
-  clearCanvas(document, target);
+  clearArea(document, target, null);
 
   if (background !== null) {
     target.fillStyle = background;
     target.fillRect(0, 0, document.width, document.height);
   }
 
+  drawLayerStack(document, target, buffers, null);
+}
+
+/**
+ * Recomposites only one document rectangle into `target`, leaving the rest of
+ * the cached composite untouched. Used for live stroke previews so frame cost
+ * scales with the dirty area instead of the whole document.
+ */
+export function compositeDocumentRegion(
+  document: Document,
+  target: OffscreenCanvasRenderingContext2D,
+  buffers: CompositeBuffers,
+  area: Rect,
+): void {
+  target.save();
+  target.setTransform(1, 0, 0, 1, 0, 0);
+  target.globalAlpha = 1;
+  target.globalCompositeOperation = "source-over";
+  target.clearRect(area.x, area.y, area.width, area.height);
+  target.beginPath();
+  target.rect(area.x, area.y, area.width, area.height);
+  target.clip();
+  drawLayerStack(document, target, buffers, area);
+  target.restore();
+}
+
+function drawLayerStack(
+  document: Document,
+  target: OffscreenCanvasRenderingContext2D,
+  buffers: CompositeBuffers,
+  area: Rect | null,
+): void {
   // A group is one non-clipped base plus the clipped layers right above it.
   const layers = document.layers;
   let index = 0;
@@ -84,7 +117,7 @@ export function compositeDocument(
     let end = index + 1;
     while (end < layers.length && layers[end].clipped) end++;
 
-    drawGroup(document, layers[index], index + 1, end, target, buffers);
+    drawGroup(document, layers[index], index + 1, end, target, buffers, area);
     index = end;
   }
 }
@@ -96,6 +129,7 @@ function drawGroup(
   end: number,
   target: OffscreenCanvasRenderingContext2D,
   buffers: CompositeBuffers,
+  area: Rect | null,
 ): void {
   if (!base.visible) return;
 
@@ -105,26 +139,26 @@ function drawGroup(
 
   if (firstClipped >= end) {
     if (!baseHasStroke && !baseHasFloating) {
-      drawContent(target, base.canvas, base.opacity, base.blend);
+      drawContent(target, base.canvas, base.opacity, base.blend, area);
       return;
     }
 
     // A solo layer with an in-progress stroke or floating transform is
     // combined on a temp copy so opacity and blend apply once.
     const layerContext = buffers.layerContext;
-    clearCanvas(document, layerContext);
-    layerContext.drawImage(base.canvas, 0, 0);
-    if (baseHasStroke) drawActiveStroke(document, layerContext, base);
-    if (baseHasFloating) floating.drawInto(layerContext);
-    drawContent(target, buffers.layer, base.opacity, base.blend);
+    clearArea(document, layerContext, area);
+    drawSource(layerContext, base.canvas, area);
+    if (baseHasStroke) drawActiveStroke(document, layerContext, base, area);
+    if (baseHasFloating) drawFloating(floating, layerContext, area);
+    drawContent(target, buffers.layer, base.opacity, base.blend, area);
     return;
   }
 
   const groupContext = buffers.groupContext;
-  clearCanvas(document, groupContext);
-  groupContext.drawImage(base.canvas, 0, 0);
-  if (baseHasStroke) drawActiveStroke(document, groupContext, base);
-  if (baseHasFloating) floating.drawInto(groupContext);
+  clearArea(document, groupContext, area);
+  drawSource(groupContext, base.canvas, area);
+  if (baseHasStroke) drawActiveStroke(document, groupContext, base, area);
+  if (baseHasFloating) drawFloating(floating, groupContext, area);
 
   const layers = document.layers;
   for (let i = firstClipped; i < end; i++) {
@@ -132,30 +166,59 @@ function drawGroup(
     if (!layer.visible) continue;
 
     const clipContext = buffers.clipContext;
-    clearCanvas(document, clipContext);
-    clipContext.drawImage(layer.canvas, 0, 0);
+    clearArea(document, clipContext, area);
+    drawSource(clipContext, layer.canvas, area);
 
     if (hasStroke(document, layer)) {
-      drawActiveStroke(document, clipContext, layer);
+      drawActiveStroke(document, clipContext, layer, area);
     }
     if (floating !== null && floating.layerId === layer.id) {
-      floating.drawInto(clipContext);
+      drawFloating(floating, clipContext, area);
     }
 
     // While erasing the base, erase the clipped layers too so the preview
     // matches the base alpha they are clipped to.
     if (baseHasStroke && document.strokeErases) {
-      drawStrokePixels(document, clipContext, "destination-out");
+      drawStrokePixels(document, clipContext, "destination-out", area);
     }
 
+    clipContext.save();
+    if (area !== null) {
+      clipContext.beginPath();
+      clipContext.rect(area.x, area.y, area.width, area.height);
+      clipContext.clip();
+    }
     clipContext.globalCompositeOperation = "destination-in";
-    clipContext.drawImage(base.canvas, 0, 0);
-    clipContext.globalCompositeOperation = "source-over";
+    drawSource(clipContext, base.canvas, area);
+    clipContext.restore();
 
-    drawContent(groupContext, buffers.clip, layer.opacity, layer.blend);
+    drawContent(groupContext, buffers.clip, layer.opacity, layer.blend, area);
   }
 
-  drawContent(target, buffers.group, base.opacity, base.blend);
+  drawContent(target, buffers.group, base.opacity, base.blend, area);
+}
+
+/** Draws a full source or only the sub-rectangle `area` at the same position. */
+function drawSource(
+  target: OffscreenCanvasRenderingContext2D,
+  source: CanvasImageSource,
+  area: Rect | null,
+): void {
+  if (area === null) {
+    target.drawImage(source, 0, 0);
+    return;
+  }
+  target.drawImage(
+    source,
+    area.x,
+    area.y,
+    area.width,
+    area.height,
+    area.x,
+    area.y,
+    area.width,
+    area.height,
+  );
 }
 
 function drawContent(
@@ -163,10 +226,11 @@ function drawContent(
   content: CanvasImageSource,
   opacity: number,
   blend: Layer["blend"],
+  area: Rect | null,
 ): void {
   target.globalAlpha = clamp01(opacity);
   target.globalCompositeOperation = blendToCompositeOperation(blend);
-  target.drawImage(content, 0, 0);
+  drawSource(target, content, area);
   target.globalAlpha = 1;
   target.globalCompositeOperation = "source-over";
 }
@@ -175,6 +239,7 @@ function drawActiveStroke(
   document: Document,
   target: OffscreenCanvasRenderingContext2D,
   layer: Layer,
+  area: Rect | null,
 ): void {
   drawStrokePixels(
     document,
@@ -184,6 +249,7 @@ function drawActiveStroke(
       : layer.alphaLock
         ? "source-atop"
         : "source-over",
+    area,
   );
 }
 
@@ -191,20 +257,38 @@ function drawStrokePixels(
   document: Document,
   target: OffscreenCanvasRenderingContext2D,
   operation: GlobalCompositeOperation,
+  area: Rect | null,
 ): void {
   target.globalAlpha = clamp01(document.strokeOpacity);
   target.globalCompositeOperation = operation;
-  target.drawImage(
+  drawSource(
+    target,
     document.strokeClipped
       ? document.clippedStrokeCanvas
       : document.strokeGrained
         ? document.grainedStrokeCanvas
         : document.strokeCanvas,
-    0,
-    0,
+    area,
   );
   target.globalAlpha = 1;
   target.globalCompositeOperation = "source-over";
+}
+
+function drawFloating(
+  floating: NonNullable<Document["floatingSelection"]>,
+  target: OffscreenCanvasRenderingContext2D,
+  area: Rect | null,
+): void {
+  if (area === null) {
+    floating.drawInto(target);
+    return;
+  }
+  target.save();
+  target.beginPath();
+  target.rect(area.x, area.y, area.width, area.height);
+  target.clip();
+  floating.drawInto(target);
+  target.restore();
 }
 
 function hasStroke(document: Document, layer: Layer): boolean {
@@ -215,14 +299,19 @@ function hasStroke(document: Document, layer: Layer): boolean {
   );
 }
 
-function clearCanvas(
+function clearArea(
   document: Document,
   context: OffscreenCanvasRenderingContext2D,
+  area: Rect | null,
 ): void {
   context.setTransform(1, 0, 0, 1, 0, 0);
   context.globalAlpha = 1;
   context.globalCompositeOperation = "source-over";
-  context.clearRect(0, 0, document.width, document.height);
+  if (area === null) {
+    context.clearRect(0, 0, document.width, document.height);
+  } else {
+    context.clearRect(area.x, area.y, area.width, area.height);
+  }
 }
 
 /**
@@ -242,7 +331,16 @@ export class Canvas2DRenderer implements Renderer {
   private buffers: CompositeBuffers | null = null;
 
   private compositeSignature = 0;
+  /** Signature ignoring the active layer's pixel version, for stroke frames. */
+  private compositeBaseSignature = 0;
   private compositeValid = false;
+  /** Stroke preview state baked into the current composite, if any. */
+  private previewActive = false;
+  private previewLayerId = "";
+  private previewGrained = false;
+  private previewClipped = false;
+  private previewErases = false;
+  private previewOpacity = 1;
 
   private screenWidth = 0;
   private screenHeight = 0;
@@ -339,6 +437,7 @@ export class Canvas2DRenderer implements Renderer {
     this.documentContext = null;
     this.buffers = null;
     this.compositeValid = false;
+    this.previewActive = false;
   }
 
   private readonly onVisibilityChange = () => {
@@ -725,47 +824,108 @@ export class Canvas2DRenderer implements Renderer {
 
   /**
    * Rebuilds the document composite only when layer pixels, properties, order,
-   * or the active stroke target changed. Panning and zooming reuse the cache.
+   * or the active stroke target changed. While a stroke is active, only the
+   * dirty rectangle touched since the last frame is recomposited; panning and
+   * zooming reuse the cached composite.
    */
   private compositeIfNeeded(): void {
-    const signature = this.layerSignature();
-    if (
-      this.compositeValid &&
-      !this.document.strokeActive &&
-      signature === this.compositeSignature
-    ) {
+    const document = this.document;
+
+    if (document.strokeActive) {
+      const baseSignature = this.layerSignature(true);
+      const dirty = document.consumeStrokeDirtyRect();
+
+      if (this.compositeValid && baseSignature === this.compositeBaseSignature) {
+        if (dirty === null) {
+          // No new pixels since the last composite (for example a marching
+          // ants tick): keep the cache as is.
+          if (this.previewActive && this.previewMatches()) return;
+          if (!this.previewActive) return;
+          this.fullComposite();
+          return;
+        }
+
+        if (
+          document.floatingSelection === null &&
+          (!this.previewActive || this.previewMatches())
+        ) {
+          const target = this.documentContext;
+          const buffers = this.buffers;
+          if (target && buffers) {
+            compositeDocumentRegion(document, target, buffers, dirty);
+            this.compositeBaseSignature = baseSignature;
+            this.compositeSignature = this.layerSignature(false);
+            this.rememberPreview();
+            this.compositeValid = true;
+            return;
+          }
+        }
+      }
+
+      this.fullComposite();
       return;
     }
 
-    this.compositeSignature = signature;
-    this.compositeValid = true;
-    this.composite();
+    document.clearStrokeDirty();
+    const signature = this.layerSignature(false);
+    if (this.compositeValid && signature === this.compositeSignature) return;
+    this.fullComposite();
   }
 
-  private composite(): void {
+  private previewMatches(): boolean {
+    const document = this.document;
+    return (
+      this.previewLayerId === document.activeLayerId &&
+      this.previewGrained === document.strokeGrained &&
+      this.previewClipped === document.strokeClipped &&
+      this.previewErases === document.strokeErases &&
+      this.previewOpacity === document.strokeOpacity
+    );
+  }
+
+  private rememberPreview(): void {
+    const document = this.document;
+    this.previewActive = document.strokeActive;
+    if (!this.previewActive) return;
+    this.previewLayerId = document.activeLayerId;
+    this.previewGrained = document.strokeGrained;
+    this.previewClipped = document.strokeClipped;
+    this.previewErases = document.strokeErases;
+    this.previewOpacity = document.strokeOpacity;
+  }
+
+  private fullComposite(): void {
     const target = this.documentContext;
     const buffers = this.buffers;
     if (!target || !buffers) return;
 
     compositeDocument(this.document, target, buffers);
+    this.compositeSignature = this.layerSignature(false);
+    this.compositeBaseSignature = this.layerSignature(true);
+    this.compositeValid = true;
+    this.rememberPreview();
   }
 
-  private layerSignature(): number {
+  private layerSignature(ignoreActiveLayerPixels: boolean): number {
     let hash = FNV_OFFSET_BASIS;
     const layers = this.document.layers;
+    const activeLayerId = this.document.activeLayerId;
 
     for (let i = 0; i < layers.length; i++) {
       const layer = layers[i];
       hash = hashString(hash, layer.id);
       hash = hashNumber(hash, layer.visible ? 1 : 0);
       hash = hashNumber(hash, layer.clipped ? 1 : 0);
-      hash = hashNumber(hash, layer.dirtyVersion);
+      if (!(ignoreActiveLayerPixels && layer.id === activeLayerId)) {
+        hash = hashNumber(hash, layer.dirtyVersion);
+      }
       hash = hashNumber(hash, Math.round(layer.opacity * 1000));
       hash = hashNumber(hash, BLEND_MODES.indexOf(layer.blend));
     }
 
     hash = hashNumber(hash, this.document.transformVersion);
-    return hashString(hash, this.document.activeLayerId);
+    hash = hashNumber(hash, this.document.externalPixelVersion);
+    return hashString(hash, activeLayerId);
   }
 }
 

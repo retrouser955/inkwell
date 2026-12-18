@@ -166,6 +166,7 @@ export class BrushEngine {
     this.document.strokeClipped = false;
     this.clearStrokeBuffers(this.lastStrokeRect);
     this.lastStrokeRect = null;
+    this.document.clearStrokeDirty();
 
     this.random = mulberry32(this.strokeSeed);
     this.strokeSeed = (this.strokeSeed + 1) >>> 0;
@@ -337,6 +338,7 @@ export class BrushEngine {
     this.document.strokeClipped = false;
     this.document.strokeOpacity = 1;
     this.document.strokeErases = false;
+    this.document.clearStrokeDirty();
     return true;
   }
 
@@ -423,6 +425,7 @@ export class BrushEngine {
     this.document.strokeClipped = false;
     this.document.strokeOpacity = 1;
     this.document.strokeErases = false;
+    this.document.clearStrokeDirty();
     this.grainActive = false;
     this.batchDirtyValid = false;
 
@@ -592,6 +595,13 @@ export class BrushEngine {
     }
 
     this.expandDirtyBounds(stampDocX, stampDocY, effectiveSize);
+    const half = effectiveSize * 0.5 + 1;
+    this.document.expandStrokeDirty(
+      stampDocX - half,
+      stampDocY - half,
+      stampDocX + half,
+      stampDocY + half,
+    );
     if (!this.directTool) {
       this.expandBatchDirty(stampDocX, stampDocY, effectiveSize);
     }
@@ -1085,6 +1095,7 @@ export class BrushEngine {
     this.document.strokeClipped = false;
     this.document.strokeOpacity = 1;
     this.document.strokeErases = false;
+    this.document.clearStrokeDirty();
     this.grainActive = false;
     this.batchDirtyValid = false;
     this.carriedReady = false;
