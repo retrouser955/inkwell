@@ -20,6 +20,8 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   YARN_VERSION: 1.22.22
+  VITE_POCKETBASE_URL: https://6ymz4tj16knks5z.pwz5.pbcloud.app
+  VITE_ROOMS_URL: wss://inkwells.1980s.tech/ws
 
 jobs:
   desktop:

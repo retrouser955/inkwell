@@ -81,17 +81,18 @@ Android tablets.
 - A browser storage adapter backed by IndexedDB with the same project,
   reference, and gallery operations, plus browser downloads for PNG, JPG, and
   `.inkwell` exports and a hidden file input for project import.
-- Discord-only account sign-in against a self-hosted PocketBase server: a
-  top-bar Account menu, system-browser OAuth2 with a Tauri loopback callback on
-  `127.0.0.1:14210`, cached sessions refreshed on launch, and a PocketBase
-  migration that configures the `users` collection for Discord OAuth2 only.
-  Cloud project storage and collaboration use this account.
-- Web builds support the same Discord sign-in and cloud/realtime features:
-  sign-in redirects the browser to Discord and returns to the app origin with
-  a PKCE manual code exchange against PocketBase; stored sessions refresh on
-  load, cloud projects use PocketBase over HTTPS, and presence/tiles/previews
-  use the same WebSocket room URL (use `wss://` on HTTPS pages). Local projects
-  remain in IndexedDB.
+- Discord-only account sign-in against a PocketBase server: a top-bar Account
+  menu, manual OAuth2 redirect/code exchange shared by desktop and web (redirect
+  to Discord, return to the app origin with `?code&state`, PKCE exchange through
+  PocketBase), cached sessions refreshed on launch, and a PocketBase migration
+  that configures the `users` collection for Discord OAuth2 only. Cloud project
+  storage and collaboration use this account.
+- Both desktop and web builds support the same cloud/realtime features: stored
+  sessions refresh on load, cloud projects use PocketBase over HTTPS, presence/
+  locks/tiles/previews use the WebSocket room URL (use `wss://` on HTTPS pages),
+  and local projects stay on disk (desktop) or IndexedDB (web). Production
+  builds bake in `VITE_POCKETBASE_URL` and `VITE_ROOMS_URL` from
+  `.env.production` and the GitHub workflow env.
 - Cloud projects (Phase 2): the gallery has Local and Cloud tabs. Signed-in
   users can create cloud projects, open them, rename/delete their own, share
   with editor or viewer invite codes, and join a project with a code. Cloud
@@ -224,19 +225,21 @@ yarn tauri dev
 
 ### Discord sign-in (Phase 1) and cloud projects (Phase 2)
 
-Desktop and web builds sign in with Discord through a PocketBase server. See
+Desktop and web builds sign in with Discord through a PocketBase server using
+the same full-page redirect flow. See
 [`server/pocketbase/README.md`](server/pocketbase/README.md) for the Discord
-application setup (redirect URIs: `http://127.0.0.1:14210/callback` for
-desktop, plus the exact web origin/path such as `http://localhost:1420/`),
-required environment variables, and how to run PocketBase. The app talks to
-`http://127.0.0.1:8090` by default; set `VITE_POCKETBASE_URL` to use another
-server.
+application setup (register exact redirect URIs: `http://localhost:1420/` for
+dev, the production web origin such as `https://your-web-app.example.com/`,
+and `http://tauri.localhost/` for Windows desktop production), required
+environment variables, and how to run PocketBase. The app talks to
+`http://127.0.0.1:8090` by default in dev; production builds read
+`VITE_POCKETBASE_URL` and `VITE_ROOMS_URL` from `.env.production` (also set in
+`.github/workflows/build.yml`). Local overrides go in `.env` or shell env.
 
-Web builds are served from the static `build/` output (SPA fallback
-`index.html`). Sign-in redirects to Discord and returns to the current page
-with `?code&state`, then exchanges through PocketBase and cleans the URL. A
-hosted web build needs HTTPS PocketBase and a `wss://` room URL; configure
-`VITE_POCKETBASE_URL` and `VITE_ROOMS_URL` before `yarn build`.
+The desktop app's redirect returns to its own webview origin (`http://localhost:1420/`
+in dev, `http://tauri.localhost/` in a Windows production build). No Rust OAuth
+listener is started. A hosted web build needs HTTPS PocketBase and a `wss://`
+room URL; the production build uses `build/` (SPA fallback `index.html`).
 
 ### Realtime rooms (Phase 3–4)
 
@@ -1278,30 +1281,36 @@ I had leftover opencode go credits so this was a project I created as an experim
   PocketBase's first-time OAuth2 sign-up uses the record create endpoint;
   password and OTP are disabled, so open records cannot sign in without Discord.
 - Discord sign-in uses PocketBase's manual OAuth2 code exchange rather than the
-  popup flow, because Tauri webviews do not reliably support the popup plus
-  realtime-channel handshake. The app opens Discord in the system browser and a
-  minimal Rust listener on a fixed `127.0.0.1:14210` loopback port receives the
-  callback, then forwards the raw query to the frontend for state validation.
-- The OAuth callback listener is one-shot with a 5 minute timeout, cancels when
-  the user cancels sign-in, and retries binding briefly so an immediately
-  restarted sign-in does not race the previous listener closing.
+  popup flow. Desktop and web now share one behavior: store the PKCE state and
+  verifier in `sessionStorage`, navigate to Discord, return to the app origin
+  with `?code&state`, validate state, exchange through PocketBase, and clean
+  the URL. The previous Rust loopback OAuth listener was removed.
+- Production builds inject the two public endpoints at build time via
+  `.env.production` and the GitHub Actions `env` block:
+  `VITE_POCKETBASE_URL=https://6ymz4tj16knks5z.pwz5.pbcloud.app` and
+  `VITE_ROOMS_URL=wss://inkwells.1980s.tech/ws`. Development defaults stay
+  local unless overridden in `.env`.
 - The client uses a small typed `fetch` wrapper in `src/lib/auth/pocketbase.ts`
   instead of adding the PocketBase JS SDK, keeping the root lockfile unchanged.
 - The PB session token is persisted in webview `localStorage` under
   `inkwell.auth` for now. Launch refresh validates it when the server is
   reachable and clears it on auth errors, while keeping the cached session when
   offline. Moving it to Tauri Stronghold is deferred.
-- The account menu is a self-contained top-bar component. Desktop uses the
-  Tauri system-browser loopback flow; web builds use a full-page redirect back
-  to the current origin/path, store the PKCE provider state and verifier in
-  `sessionStorage`, validate state on return, exchange through PocketBase,
-  clean the URL with `history.replaceState`, and mark the gallery to open on
-  the Cloud tab. Web sessions persist in `localStorage` like desktop and
-  refresh via `/auth-refresh` on load.
-- Hosted web builds are static `build/` SPA files with adapter-static fallback.
-  OAuth works without extra routes/rewrites because the callback lands on the
-  app root path; Discord Developer Portal must register each exact web origin
-  + path as an additional redirect URI (in addition to the desktop loopback).
+- The account menu is a self-contained top-bar component. Both desktop and web
+  use a full-page redirect back to the current origin/path, store the PKCE
+  provider state and verifier in `sessionStorage`, validate state on return,
+  exchange through PocketBase, clean the URL with `history.replaceState`, and
+  mark the gallery to open on the Cloud tab. Sessions persist in `localStorage`
+  and refresh via `/auth-refresh` on load.
+- OAuth works without extra routes/rewrites because the callback lands on the
+  app root path; Discord Developer Portal must register each exact origin +
+  path: `http://localhost:1420/` for dev, the production web origin, and
+  `http://tauri.localhost/` for Windows Tauri production builds. macOS/Linux
+  Tauri production uses the `tauri://localhost` custom scheme, which providers
+  may not accept as an OAuth redirect URI.
+- `.env.production` and `.github/workflows/build.yml` inject
+  `VITE_POCKETBASE_URL=https://6ymz4tj16knks5z.pwz5.pbcloud.app` and
+  `VITE_ROOMS_URL=wss://inkwells.1980s.tech/ws` for all production builds.
   `VITE_POCKETBASE_URL`/`VITE_ROOMS_URL` are build-time variables; HTTPS pages
   require HTTPS PocketBase and `wss://` rooms.
 - Cloud projects are Phase 2: `projects` stores metadata, owner, editor

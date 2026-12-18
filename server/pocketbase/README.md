@@ -15,25 +15,23 @@ Discord OAuth2 only — password, OTP, and MFA auth are disabled.
 
 1. Create an application in the Discord Developer Portal.
 2. Open **OAuth2** and copy the **Client ID** and **Client Secret**.
-3. Under **Redirects**, add the desktop callback:
-
-   ```
-   http://127.0.0.1:14210/callback
-   ```
-
-   Discord requires an exact match, including the port.
-
-   For web builds, also add the exact origin + path where the app is served:
+3. Under **Redirects**, add the exact app origin + path for each client you
+   use:
 
    ```
    http://localhost:1420/
    https://your-web-app.example.com/
+   http://tauri.localhost/
    ```
 
-   Use the exact address you open in the browser (localhost and 127.0.0.1 are
-   different to Discord). The web flow returns to that page with `?code` and
-   `?state` query parameters, exchanges them through PocketBase, then removes
-   the query from the URL.
+   - `http://localhost:1420/` is both the web dev server and `tauri dev`.
+   - `https://your-web-app.example.com/` is the hosted production web build.
+   - `http://tauri.localhost/` is the Windows Tauri production app's origin.
+
+   Discord requires an exact match (localhost, 127.0.0.1, `http`, `https`, and
+   trailing slashes are distinct). Both desktop and web return to the app page
+   with `?code` and `?state`, exchange them through PocketBase, then remove the
+   query from the URL. No loopback callback listener is used anymore.
 
 ## Run locally
 
@@ -99,13 +97,13 @@ pbc pocketbase deploy --name inkwell-db
 The deploy ships `pb_migrations/` and `pb_hooks/`; the migrations run on the
 restart that follows. Set the two Discord env vars before the first deploy (or
 redeploy after setting them) because the Discord migration fails with a clear
-error if they are missing. The desktop redirect URI stays
-`http://127.0.0.1:14210/callback`; add the hosted web app URL as an additional
-redirect URI in the Discord Developer Portal — the desktop app handles its
-loopback callback while the cloud PocketBase instance exchanges the code
-server-side for both desktop and web.
+error if they are missing. Register the web app URL and the Windows Tauri origin (`http://tauri.localhost/`)
+in the Discord Developer Portal; the cloud PocketBase instance exchanges the
+code server-side for both desktop and web.
 
-Then set the app's build-time variables (for example in `.env`):
+Production builds read the app's build-time variables from `.env.production`
+(and the GitHub Actions env block), which already point at the hosted
+PocketBase/rooms endpoints. For local overrides use `.env`:
 
 ```sh
 VITE_POCKETBASE_URL=https://inkwell-db.pocketbasecloud.com

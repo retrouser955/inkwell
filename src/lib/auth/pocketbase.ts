@@ -5,8 +5,6 @@
 
 export const AUTH_COLLECTION = "users";
 export const DISCORD_PROVIDER = "discord";
-export const DISCORD_REDIRECT_PORT = 14210;
-export const DISCORD_REDIRECT_URL = `http://127.0.0.1:${DISCORD_REDIRECT_PORT}/callback`;
 
 const DEFAULT_POCKETBASE_URL = "http://127.0.0.1:8090";
 
@@ -84,8 +82,8 @@ export async function getDiscordProvider(): Promise<DiscordAuthProvider> {
 
 /**
  * PocketBase returns an authorize URL ending in `&redirect_uri=`. Appending
- * our loopback URL completes it; the value is encoded so query parsing is
- * unambiguous.
+ * the app's redirect URL completes it; the value is encoded so query parsing
+ * is unambiguous.
  */
 export function buildDiscordAuthUrl(
   provider: DiscordAuthProvider,
