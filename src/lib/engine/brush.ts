@@ -923,13 +923,32 @@ export class BrushEngine {
 
     const sourceX = docX - width * 0.5;
     const sourceY = docY - height * 0.5;
+    const left = Math.max(0, Math.floor(sourceX));
+    const top = Math.max(0, Math.floor(sourceY));
+    const right = Math.min(this.document.width, Math.ceil(sourceX + width));
+    const bottom = Math.min(this.document.height, Math.ceil(sourceY + height));
 
     context.save();
-    context.setTransform(1, 0, 0, 1, -sourceX, -sourceY);
+    context.setTransform(1, 0, 0, 1, 0, 0);
     context.globalAlpha = 1;
     context.globalCompositeOperation = "destination-in";
     context.filter = "none";
-    context.drawImage(this.document.selection.mask, 0, 0);
+    if (right <= left || bottom <= top) {
+      context.clearRect(0, 0, width, height);
+    } else {
+      // Only read the stamp-sized piece of the document mask.
+      context.drawImage(
+        this.document.selection.mask,
+        left,
+        top,
+        right - left,
+        bottom - top,
+        left - sourceX,
+        top - sourceY,
+        right - left,
+        bottom - top,
+      );
+    }
     context.restore();
   }
 
