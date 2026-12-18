@@ -186,6 +186,17 @@
   });
 
   $effect(() => {
+    if (auth.justSignedIn) {
+      auth.justSignedIn = false;
+      tab = "cloud";
+      cloudNotice = "Signed in with Discord";
+    } else if (auth.webAuthFailed) {
+      auth.webAuthFailed = false;
+      tab = "cloud";
+    }
+  });
+
+  $effect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
 
@@ -854,7 +865,7 @@
           </button>
         {:else}
           <p class="cloud-gate-text">
-            Discord sign-in is available in the desktop app.
+            Discord sign-in is not available in this environment.
           </p>
         {/if}
         {#if auth.error}

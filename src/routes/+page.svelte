@@ -1734,7 +1734,19 @@
   });
 
   $effect(() => {
-    void auth.init();
+    void (async () => {
+      const search = window.location.search;
+      if (auth.isWebCallback(search)) {
+        const signedIn = await auth.completeWebCallback(search);
+        window.history.replaceState(
+          null,
+          "",
+          `${window.location.pathname}${window.location.hash}`,
+        );
+        if (!signedIn && auth.error) showToast(auth.error);
+      }
+      await auth.init();
+    })();
   });
 
   $effect(() => {

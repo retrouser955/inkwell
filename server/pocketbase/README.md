@@ -15,14 +15,25 @@ Discord OAuth2 only — password, OTP, and MFA auth are disabled.
 
 1. Create an application in the Discord Developer Portal.
 2. Open **OAuth2** and copy the **Client ID** and **Client Secret**.
-3. Under **Redirects**, add exactly:
+3. Under **Redirects**, add the desktop callback:
 
    ```
    http://127.0.0.1:14210/callback
    ```
 
-   Discord requires an exact match, including the port. This is the desktop
-   app's local OAuth callback listener.
+   Discord requires an exact match, including the port.
+
+   For web builds, also add the exact origin + path where the app is served:
+
+   ```
+   http://localhost:1420/
+   https://your-web-app.example.com/
+   ```
+
+   Use the exact address you open in the browser (localhost and 127.0.0.1 are
+   different to Discord). The web flow returns to that page with `?code` and
+   `?state` query parameters, exchanges them through PocketBase, then removes
+   the query from the URL.
 
 ## Run locally
 
@@ -68,8 +79,10 @@ app sign-in) with:
 pocketbase superusers create
 ```
 
-The desktop app defaults to `http://127.0.0.1:8090`. To point it at another
-server, set `VITE_POCKETBASE_URL` before building or running the frontend.
+The desktop and web apps default to `http://127.0.0.1:8090`. To point them at
+another server, set `VITE_POCKETBASE_URL` before building or running the
+frontend. For a hosted web build, `VITE_POCKETBASE_URL` must be HTTPS (browsers
+block plain HTTP requests from HTTPS pages).
 
 ### Deploying to PocketBase Cloud
 
@@ -86,9 +99,11 @@ pbc pocketbase deploy --name inkwell-db
 The deploy ships `pb_migrations/` and `pb_hooks/`; the migrations run on the
 restart that follows. Set the two Discord env vars before the first deploy (or
 redeploy after setting them) because the Discord migration fails with a clear
-error if they are missing. The Discord Developer Portal redirect URI stays
-`http://127.0.0.1:14210/callback` — the desktop app still handles the loopback
-callback while the cloud PocketBase instance exchanges the code server-side.
+error if they are missing. The desktop redirect URI stays
+`http://127.0.0.1:14210/callback`; add the hosted web app URL as an additional
+redirect URI in the Discord Developer Portal — the desktop app handles its
+loopback callback while the cloud PocketBase instance exchanges the code
+server-side for both desktop and web.
 
 Then set the app's build-time variables (for example in `.env`):
 

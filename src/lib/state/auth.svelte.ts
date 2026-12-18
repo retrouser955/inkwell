@@ -12,6 +12,7 @@ import {
 import { isTauri } from "$lib/storage/platform";
 
 const STORAGE_KEY = "inkwell.auth";
+const PENDING_WEB_AUTH_KEY = "inkwell.auth.pending";
 const SIGN_IN_TIMEOUT_MS = 5 * 60 * 1000;
 
 export type AuthStatus = "signedOut" | "signingIn" | "signedIn";
@@ -20,25 +21,38 @@ interface OAuthCallbackPayload {
   query: string;
 }
 
+interface PendingWebAuth {
+  state: string;
+  codeVerifier: string;
+  redirectURL: string;
+}
+
 /**
  * Discord-only account state. Desktop builds sign in through PocketBase's
  * manual OAuth2 code exchange with a system browser and local loopback
- * callback; web builds stay local-only.
+ * callback. Web builds use the same manual exchange via a full-page redirect
+ * back to the app origin.
  */
 export class AuthState {
   status = $state<AuthStatus>("signedOut");
   user = $state<AuthUser | null>(null);
   token = $state("");
   error = $state("");
+  /** Set after a web redirect callback succeeds, so the gallery can open Cloud. */
+  justSignedIn = $state(false);
+  /** Set after a web redirect callback fails so the gallery shows the error. */
+  webAuthFailed = $state(false);
 
   private initialized = false;
   private cancelFlow: (() => void) | null = null;
 
-  readonly available = $derived(isTauri());
+  readonly available = $derived(
+    isTauri() || typeof window !== "undefined",
+  );
 
   /** Restores a stored session and refreshes it when the server is reachable. */
   async init(): Promise<void> {
-    if (this.initialized || !isTauri()) return;
+    if (this.initialized) return;
     this.initialized = true;
 
     const stored = readStoredSession();
@@ -73,8 +87,27 @@ export class AuthState {
     this.error = "";
 
     if (!isTauri()) {
-      this.error = "Discord sign-in is available in the desktop app.";
-      return false;
+      if (typeof window === "undefined") {
+        this.error = "Discord sign-in is not available here.";
+        return false;
+      }
+
+      this.status = "signingIn";
+      try {
+        const provider = await getDiscordProvider();
+        const redirectURL = webRedirectUrl();
+        writePendingWebAuth({
+          state: provider.state,
+          codeVerifier: provider.codeVerifier,
+          redirectURL,
+        });
+        window.location.assign(buildDiscordAuthUrl(provider, redirectURL));
+        return false;
+      } catch (error) {
+        this.status = "signedOut";
+        this.error = error instanceof Error ? error.message : String(error);
+        return false;
+      }
     }
 
     this.status = "signingIn";
@@ -183,18 +216,86 @@ export class AuthState {
     }
   }
 
+  /** True when the browser URL carries an OAuth callback on the web build. */
+  isWebCallback(search: string): boolean {
+    if (isTauri()) return false;
+    const params = new URLSearchParams(search);
+    return params.has("code") || params.has("error");
+  }
+
+  /**
+   * Completes the browser redirect flow: validates state against the pending
+   * PKCE verifier, exchanges the code through PocketBase, and stores the
+   * session. The caller cleans the query string from the URL.
+   */
+  async completeWebCallback(search: string): Promise<boolean> {
+    if (isTauri()) return false;
+
+    const params = new URLSearchParams(search);
+    this.error = "";
+    this.webAuthFailed = false;
+    const pending = readPendingWebAuth();
+
+    try {
+      const providerError = params.get("error");
+      if (providerError) {
+        throw new Error(
+          params.get("error_description") ||
+            `Discord sign-in failed (${providerError}).`,
+        );
+      }
+
+      const code = params.get("code");
+      const state = params.get("state");
+      if (!code || !state) {
+        throw new Error("Discord did not return an authorization code.");
+      }
+      if (!pending) {
+        throw new Error("The sign-in session expired. Please try again.");
+      }
+      if (state !== pending.state) {
+        throw new Error(
+          "Discord sign-in returned an invalid state. Please try again.",
+        );
+      }
+
+      const session = await exchangeDiscordCode(
+        code,
+        pending.codeVerifier,
+        pending.redirectURL,
+      );
+      this.applySession(session);
+      persistSession(session);
+      this.justSignedIn = true;
+      this.initialized = true;
+      return true;
+    } catch (error) {
+      this.status = "signedOut";
+      this.error = error instanceof Error ? error.message : String(error);
+      this.webAuthFailed = true;
+      return false;
+    } finally {
+      clearPendingWebAuth();
+    }
+  }
+
   cancelSignIn(): void {
     if (this.status !== "signingIn") return;
     this.cancelFlow?.();
-    void import("@tauri-apps/api/core")
-      .then(({ invoke }) => invoke("cancel_oauth_callback"))
-      .catch(() => {});
+    if (isTauri()) {
+      void import("@tauri-apps/api/core")
+        .then(({ invoke }) => invoke("cancel_oauth_callback"))
+        .catch(() => {});
+    } else {
+      this.status = "signedOut";
+    }
   }
 
   signOut(): void {
     this.cancelFlow?.();
     this.clearSession();
     clearStoredSession();
+    clearPendingWebAuth();
   }
 
   private applySession(session: AuthSession): void {
@@ -263,5 +364,58 @@ function clearStoredSession(): void {
     localStorage.removeItem(STORAGE_KEY);
   } catch (error) {
     console.warn("[auth] Could not clear the stored session:", error);
+  }
+}
+
+/** Origin + path of the current page, used as the web OAuth redirect URL. */
+function webRedirectUrl(): string {
+  return `${window.location.origin}${window.location.pathname}`;
+}
+
+function writePendingWebAuth(pending: PendingWebAuth): void {
+  if (typeof sessionStorage === "undefined") {
+    throw new Error("Browser session storage is unavailable.");
+  }
+  try {
+    sessionStorage.setItem(PENDING_WEB_AUTH_KEY, JSON.stringify(pending));
+  } catch {
+    throw new Error("Browser session storage is unavailable.");
+  }
+}
+
+function readPendingWebAuth(): PendingWebAuth | null {
+  if (typeof sessionStorage === "undefined") return null;
+  try {
+    const raw = sessionStorage.getItem(PENDING_WEB_AUTH_KEY);
+    if (!raw) return null;
+    const data: unknown = JSON.parse(raw);
+    if (typeof data !== "object" || data === null) return null;
+    const record = data as Record<string, unknown>;
+    if (
+      typeof record.state !== "string" ||
+      typeof record.codeVerifier !== "string" ||
+      typeof record.redirectURL !== "string" ||
+      !record.state ||
+      !record.codeVerifier ||
+      !record.redirectURL
+    ) {
+      return null;
+    }
+    return {
+      state: record.state,
+      codeVerifier: record.codeVerifier,
+      redirectURL: record.redirectURL,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function clearPendingWebAuth(): void {
+  if (typeof sessionStorage === "undefined") return;
+  try {
+    sessionStorage.removeItem(PENDING_WEB_AUTH_KEY);
+  } catch {
+    // Ignore storage cleanup failures.
   }
 }

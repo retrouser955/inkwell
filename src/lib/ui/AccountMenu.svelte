@@ -134,7 +134,7 @@
           </button>
         {:else}
           <p class="hint">
-            Discord sign-in is available in the desktop app.
+            Discord sign-in is not available in this environment.
           </p>
         {/if}
         {#if auth.error}
