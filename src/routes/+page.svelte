@@ -1665,7 +1665,13 @@
     const canvas = canvasElement;
     if (!canvas) return;
 
-    mountWorkspace(canvas, new Document(2048, 2048), null);
+    // Mounting reads reactive UI/collab state through initial sizing and
+    // overlay drawing. Keep those reads untracked so opening or closing the
+    // gallery (or a collaborator update) never reruns this startup effect and
+    // replaces the opened project with a fresh local scratch document.
+    untrack(() => {
+      mountWorkspace(canvas, new Document(2048, 2048), null);
+    });
 
     return () => {
       closeWorkspace();
