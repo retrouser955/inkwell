@@ -92,6 +92,11 @@
     }
   });
 
+  $effect(() => {
+    layers.setThumbnailsWanted(true);
+    return () => layers.setThumbnailsWanted(false);
+  });
+
   function paintThumbnail(node: HTMLCanvasElement, layerId: string): void {
     const source = layers.getThumbnail(layerId);
     if (!source) return;

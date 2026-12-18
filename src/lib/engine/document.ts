@@ -110,6 +110,12 @@ export class Document {
    * full rebuild.
    */
   externalPixelVersion = 0;
+  /**
+   * Optional provider (set by an attached renderer) returning an up-to-date
+   * flattened document composite, so thumbnails can reuse it instead of
+   * flattening the stack again.
+   */
+  compositeCanvasProvider: (() => OffscreenCanvas | null) | null = null;
 
   private history: History | null = null;
   private readonly changeListeners = new Set<() => void>();
@@ -257,6 +263,7 @@ export class Document {
     this.transformListeners.clear();
     this.pixelListeners.clear();
     this.history = null;
+    this.compositeCanvasProvider = null;
     this.selection.dispose();
 
     if (this.floatingSelection) {

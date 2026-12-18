@@ -5,6 +5,8 @@ import type { ProjectMeta } from "$lib/storage/projects";
 import { auth } from "./auth.svelte";
 
 const AUTOSAVE_DELAY_MS = 4000;
+const CLOUD_AUTOSAVE_DELAY_MS = 15000;
+const STROKE_RETRY_DELAY_MS = 1000;
 
 /**
  * Tracks the open project and saves it automatically four seconds after the
@@ -273,13 +275,23 @@ export class ProjectState {
     this.scheduleAutoSave();
   }
 
-  private scheduleAutoSave(): void {
+  private scheduleAutoSave(delay?: number): void {
     if (this.timer !== null) clearTimeout(this.timer);
 
+    const wait =
+      delay ?? (this.cloud ? CLOUD_AUTOSAVE_DELAY_MS : AUTOSAVE_DELAY_MS);
     this.timer = setTimeout(() => {
       this.timer = null;
+      // Never encode a layer mid-stroke. The stroke commit emits a change
+      // event that reschedules the normal delay; this retry covers a stroke
+      // that stays active without emitting.
+      const document = this.document;
+      if (document && document.strokeActive) {
+        this.scheduleAutoSave(STROKE_RETRY_DELAY_MS);
+        return;
+      }
       void this.saveNow();
-    }, AUTOSAVE_DELAY_MS);
+    }, wait);
   }
 
   private readonly handleVisibilityChange = () => {

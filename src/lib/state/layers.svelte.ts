@@ -45,6 +45,7 @@ export class LayerState {
     ReturnType<typeof setTimeout>
   >();
   private opacityPreviewBase: { id: string; opacity: number } | null = null;
+  private thumbnailsWanted = false;
 
   get canAddLayer(): boolean {
     return this.layers.length < MAX_LAYERS;
@@ -83,6 +84,21 @@ export class LayerState {
 
   getThumbnail(id: string): OffscreenCanvas | undefined {
     return this.thumbnails.get(id)?.canvas;
+  }
+
+  /**
+   * Panels with visible thumbnails enable generation; while closed, changed
+   * layers are tracked only through dirtyVersion and redrawn on reopen.
+   */
+  setThumbnailsWanted(wanted: boolean): void {
+    if (this.thumbnailsWanted === wanted) return;
+    this.thumbnailsWanted = wanted;
+    if (!wanted) {
+      for (const timer of this.thumbnailTimers.values()) clearTimeout(timer);
+      this.thumbnailTimers.clear();
+      return;
+    }
+    if (this.document) this.syncThumbnails(this.document);
   }
 
   setActive(id: string): void {
@@ -178,7 +194,7 @@ export class LayerState {
 
     this.layers = next;
     this.activeLayerId = document.activeLayerId;
-    this.syncThumbnails(document);
+    if (this.thumbnailsWanted) this.syncThumbnails(document);
   }
 
   private isCurrent(document: Document): boolean {
@@ -248,10 +264,21 @@ export class LayerState {
     const thumbWidth = Math.max(1, Math.round(width * scale));
     const thumbHeight = Math.max(1, Math.round(height * scale));
 
-    const canvas = new OffscreenCanvas(thumbWidth, thumbHeight);
+    const existing = this.thumbnails.get(id);
+    let canvas = existing?.canvas;
+    if (
+      canvas &&
+      (canvas.width !== thumbWidth || canvas.height !== thumbHeight)
+    ) {
+      canvas.width = 1;
+      canvas.height = 1;
+      canvas = undefined;
+    }
+    if (!canvas) canvas = new OffscreenCanvas(thumbWidth, thumbHeight);
     const context = canvas.getContext("2d");
     if (!context) return;
 
+    context.clearRect(0, 0, thumbWidth, thumbHeight);
     context.imageSmoothingEnabled = true;
     context.imageSmoothingQuality = "low";
     context.drawImage(layer.canvas, 0, 0, thumbWidth, thumbHeight);

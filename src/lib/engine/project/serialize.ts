@@ -80,19 +80,32 @@ export async function makeThumbnail(
     if (cached && cached.signature === signature) return cached.bytes;
   }
 
-  const composite = new OffscreenCanvas(doc.width, doc.height);
-  const compositeContext = composite.getContext("2d");
-  if (!compositeContext) {
-    throw new Error("Could not create a thumbnail canvas.");
-  }
+  let composite: OffscreenCanvas | null = null;
+  const provided =
+    doc.compositeCanvasProvider === null
+      ? null
+      : doc.compositeCanvasProvider();
+  if (
+    provided &&
+    provided.width === doc.width &&
+    provided.height === doc.height
+  ) {
+    composite = provided;
+  } else {
+    composite = new OffscreenCanvas(doc.width, doc.height);
+    const compositeContext = composite.getContext("2d");
+    if (!compositeContext) {
+      throw new Error("Could not create a thumbnail canvas.");
+    }
 
-  const buffers = createCompositeBuffers(doc.width, doc.height);
-  if (!buffers) {
-    throw new Error("Could not create a thumbnail canvas.");
-  }
+    const buffers = createCompositeBuffers(doc.width, doc.height);
+    if (!buffers) {
+      throw new Error("Could not create a thumbnail canvas.");
+    }
 
-  compositeDocument(doc, compositeContext, buffers);
-  buffers.dispose();
+    compositeDocument(doc, compositeContext, buffers);
+    buffers.dispose();
+  }
 
   const scale = Math.min(
     1,

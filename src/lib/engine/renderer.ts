@@ -451,6 +451,7 @@ export class Canvas2DRenderer implements Renderer {
     this.context = context;
     this.document = document;
     this.viewport = viewport;
+    document.compositeCanvasProvider = this.provideCompositeCanvas;
 
     if (typeof globalThis.document !== "undefined") {
       globalThis.document.addEventListener(
@@ -502,6 +503,18 @@ export class Canvas2DRenderer implements Renderer {
     return this.documentCanvas;
   }
 
+  private readonly provideCompositeCanvas = (): OffscreenCanvas | null => {
+    const canvas = this.getCompositeCanvas();
+    if (
+      !canvas ||
+      canvas.width !== this.document.width ||
+      canvas.height !== this.document.height
+    ) {
+      return null;
+    }
+    return canvas;
+  };
+
   destroy(): void {
     if (this.frameId !== null) {
       cancelAnimationFrame(this.frameId);
@@ -518,6 +531,9 @@ export class Canvas2DRenderer implements Renderer {
       );
     }
 
+    if (this.document.compositeCanvasProvider === this.provideCompositeCanvas) {
+      this.document.compositeCanvasProvider = null;
+    }
     this.documentCanvas = null;
     this.documentContext = null;
     this.buffers?.dispose();
