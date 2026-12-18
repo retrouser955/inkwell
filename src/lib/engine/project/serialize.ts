@@ -1,5 +1,5 @@
-import { zipSync } from "fflate";
-import type { ZipOptions } from "fflate";
+import { zip, zipSync } from "fflate";
+import type { AsyncZipOptions } from "fflate";
 import type { Document, Layer } from "../document";
 import {
   compositeDocument,
@@ -156,7 +156,7 @@ export async function saveToBytes(
   doc: Document,
   meta: SaveMeta,
 ): Promise<Uint8Array> {
-  const files: Record<string, [Uint8Array, ZipOptions]> = {};
+  const files: Record<string, [Uint8Array, AsyncZipOptions]> = {};
   const layers: ManifestLayer[] = [];
 
   for (const layer of doc.layers) {
@@ -212,9 +212,37 @@ export async function saveToBytes(
   }
 
   try {
-    return zipSync(files, { level: 6 });
+    return await packZip(files);
   } catch (error) {
     throw new Error(`Could not pack the project: ${messageOf(error)}`);
+  }
+}
+
+/**
+ * Packs the archive in fflate's worker so autosaves do not block the main
+ * thread. Cached layer PNG buffers are copied rather than consumed so they
+ * stay reusable; when workers are unavailable or fail, fall back to the
+ * synchronous packer.
+ */
+async function packZip(
+  files: Record<string, [Uint8Array, AsyncZipOptions]>,
+): Promise<Uint8Array> {
+  if (typeof Worker === "undefined") {
+    return zipSync(files, { level: 6 });
+  }
+  try {
+    return await new Promise<Uint8Array>((resolve, reject) => {
+      zip(files, { level: 6 }, (error, data) => {
+        if (error) reject(error);
+        else resolve(data);
+      });
+    });
+  } catch (error) {
+    console.warn(
+      "[project] Async zip failed, packing synchronously instead:",
+      error,
+    );
+    return zipSync(files, { level: 6 });
   }
 }
 
