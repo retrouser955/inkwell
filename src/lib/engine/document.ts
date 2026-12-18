@@ -80,10 +80,7 @@ export class Document {
   readonly layers: Layer[] = [];
   activeLayerId: string;
   readonly strokeCanvas: OffscreenCanvas;
-  readonly grainedStrokeCanvas: OffscreenCanvas;
   /** Raw stroke buffer with the selection mask applied, when needed. */
-  readonly clippedStrokeCanvas: OffscreenCanvas;
-  /** Document-sized alpha mask plus its cached bounds and outline. */
   readonly selection: Selection;
   /** Transient drag shape for the select tool; never part of the document. */
   selectionPreview: SelectionPreview | null = null;
@@ -127,6 +124,9 @@ export class Document {
   /** Reused target and buffers for composite magic-wand sampling. */
   private wandCanvas: OffscreenCanvas | null = null;
   private wandBuffers: CompositeBuffers | null = null;
+  /** Allocated on first grain or selection-clipped stroke. */
+  private grainedCanvas: OffscreenCanvas | null = null;
+  private clippedCanvas: OffscreenCanvas | null = null;
   /** Dirty region touched by the active stroke since the last composite. */
   private strokeDirtyValid = false;
   private strokeDirtyMinX = 0;
@@ -144,8 +144,6 @@ export class Document {
     this.width = width;
     this.height = height;
     this.strokeCanvas = new OffscreenCanvas(width, height);
-    this.grainedStrokeCanvas = new OffscreenCanvas(width, height);
-    this.clippedStrokeCanvas = new OffscreenCanvas(width, height);
     this.selection = new Selection(width, height, () => this.emitChange());
 
     if (init) {
@@ -183,6 +181,30 @@ export class Document {
 
     this.layers.push(background, layer1);
     this.activeLayerId = layer1.id;
+  }
+
+  /** Grain-masked stroke buffer, allocated only when a grained stroke runs. */
+  get grainedStrokeCanvas(): OffscreenCanvas {
+    if (!this.grainedCanvas) {
+      this.grainedCanvas = new OffscreenCanvas(this.width, this.height);
+    }
+    return this.grainedCanvas;
+  }
+
+  /** Selection-clipped stroke buffer, allocated only when needed. */
+  get clippedStrokeCanvas(): OffscreenCanvas {
+    if (!this.clippedCanvas) {
+      this.clippedCanvas = new OffscreenCanvas(this.width, this.height);
+    }
+    return this.clippedCanvas;
+  }
+
+  peekGrainedStrokeCanvas(): OffscreenCanvas | null {
+    return this.grainedCanvas;
+  }
+
+  peekClippedStrokeCanvas(): OffscreenCanvas | null {
+    return this.clippedCanvas;
   }
 
   get activeLayer(): Layer {
@@ -236,10 +258,16 @@ export class Document {
     // waiting for the garbage collector.
     this.strokeCanvas.width = 1;
     this.strokeCanvas.height = 1;
-    this.grainedStrokeCanvas.width = 1;
-    this.grainedStrokeCanvas.height = 1;
-    this.clippedStrokeCanvas.width = 1;
-    this.clippedStrokeCanvas.height = 1;
+    if (this.grainedCanvas) {
+      this.grainedCanvas.width = 1;
+      this.grainedCanvas.height = 1;
+      this.grainedCanvas = null;
+    }
+    if (this.clippedCanvas) {
+      this.clippedCanvas.width = 1;
+      this.clippedCanvas.height = 1;
+      this.clippedCanvas = null;
+    }
 
     if (this.flipCanvas) {
       this.flipCanvas.width = 1;

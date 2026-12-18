@@ -42,8 +42,8 @@ export class BrushEngine {
   private readonly onNotice: (message: string) => void;
   private readonly onStrokeCommit: () => void;
   private readonly strokeContext: OffscreenCanvasRenderingContext2D;
-  private readonly grainedContext: OffscreenCanvasRenderingContext2D;
-  private readonly clippedContext: OffscreenCanvasRenderingContext2D;
+  private grainedContext: OffscreenCanvasRenderingContext2D | null = null;
+  private clippedContext: OffscreenCanvasRenderingContext2D | null = null;
 
   private tipMask: TipMask | null = null;
   private tipMaskKind: TipKind | null = null;
@@ -118,9 +118,7 @@ export class BrushEngine {
     onStrokeCommit: () => void = () => {},
   ) {
     const strokeContext = document.strokeCanvas.getContext("2d");
-    const grainedContext = document.grainedStrokeCanvas.getContext("2d");
-    const clippedContext = document.clippedStrokeCanvas.getContext("2d");
-    if (!strokeContext || !grainedContext || !clippedContext) {
+    if (!strokeContext) {
       throw new Error("Stroke canvas 2D context is not available.");
     }
 
@@ -138,8 +136,20 @@ export class BrushEngine {
     this.onNotice = onNotice;
     this.onStrokeCommit = onStrokeCommit;
     this.strokeContext = strokeContext;
-    this.grainedContext = grainedContext;
-    this.clippedContext = clippedContext;
+  }
+
+  private ensureGrainedContext(): OffscreenCanvasRenderingContext2D | null {
+    if (this.grainedContext) return this.grainedContext;
+    this.grainedContext =
+      this.document.grainedStrokeCanvas.getContext("2d");
+    return this.grainedContext;
+  }
+
+  private ensureClippedContext(): OffscreenCanvasRenderingContext2D | null {
+    if (this.clippedContext) return this.clippedContext;
+    this.clippedContext =
+      this.document.clippedStrokeCanvas.getContext("2d");
+    return this.clippedContext;
   }
 
   /** Returns false when the active layer refuses the stroke. */
@@ -439,8 +449,8 @@ export class BrushEngine {
   private clearStrokeBuffers(rect: Rect | null): void {
     if (!rect) return;
     this.clearBuffer(this.strokeContext, rect);
-    this.clearBuffer(this.grainedContext, rect);
-    this.clearBuffer(this.clippedContext, rect);
+    if (this.grainedContext) this.clearBuffer(this.grainedContext, rect);
+    if (this.clippedContext) this.clearBuffer(this.clippedContext, rect);
   }
 
   private clearBuffer(
@@ -485,7 +495,8 @@ export class BrushEngine {
     const width = right - x;
     const height = bottom - y;
 
-    const context = this.clippedContext;
+    const context = this.ensureClippedContext();
+    if (!context) return;
     const source = this.document.strokeGrained
       ? this.document.grainedStrokeCanvas
       : this.document.strokeCanvas;
@@ -1194,7 +1205,9 @@ export class BrushEngine {
       return this.grainPattern;
     }
 
-    const pattern = this.grainedContext.createPattern(
+    const context = this.ensureGrainedContext();
+    if (!context) return null;
+    const pattern = context.createPattern(
       getGrainTexture(variant),
       "repeat",
     );
@@ -1213,7 +1226,8 @@ export class BrushEngine {
     const pattern = this.grainPattern;
     if (!pattern) return rect;
 
-    const context = this.grainedContext;
+    const context = this.ensureGrainedContext();
+    if (!context) return rect;
     const { x, y, width, height } = rect;
 
     context.globalCompositeOperation = "source-over";
