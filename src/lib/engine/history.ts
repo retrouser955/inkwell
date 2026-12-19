@@ -125,7 +125,14 @@ export class StrokeEntry implements HistoryEntry {
   ) {
     this.document = document;
     this.layerId = layerId;
-    this.rect = rect;
+    // Callers often pass a scratch rectangle reused by later strokes; keep an
+    // independent copy so undo/redo always restore the committed region.
+    this.rect = {
+      x: rect.x,
+      y: rect.y,
+      width: rect.width,
+      height: rect.height,
+    };
     this.before = before;
     this.after = after;
     // The after snapshot is captured lazily on first undo. Account for both

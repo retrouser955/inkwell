@@ -180,8 +180,11 @@ export class CollabState {
     this.send({ type: "layer-meta", layerId, changes: sanitized });
   }
 
+  /** Legacy single-tile message, supported by every room server version. */
   sendTile(layerId: string, tx: number, ty: number, data: string): void {
-    this.sendTiles([{ layerId, tx, ty, data }]);
+    if (this.status !== "connected" || this.role === "viewer") return;
+    if (!layerId || !data) return;
+    this.send({ type: "tile", layerId, tx, ty, data });
   }
 
   sendTiles(tiles: TilePayload[]): void {

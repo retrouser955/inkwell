@@ -11,6 +11,7 @@
     TILE_SIZE,
     TileEncoder,
     base64ToBytes,
+    bytesToBase64,
     tileKey,
     tileRange,
   } from "$lib/collab/tiles";
@@ -123,6 +124,17 @@
   let tileFlushAgain = false;
   let tileVersionsProject = "";
   let tileVersionsEpoch = "";
+  /** True once binary tile frames go unacknowledged on this connection. */
+  let legacyTileTransport = false;
+  interface PendingTileFallback {
+    layerId: string;
+    tx: number;
+    ty: number;
+    bytes: Uint8Array;
+    timer: ReturnType<typeof setTimeout>;
+  }
+  const TILE_ACK_TIMEOUT_MS = 1000;
+  const pendingTileFallbacks = new Map<string, PendingTileFallback>();
 
   interface PendingRemoteTile {
     document: Document;
@@ -482,6 +494,8 @@
     pendingRemoteTiles.length = 0;
     remoteDecodeQueue.length = 0;
     pendingTiles.clear();
+    clearTileFallbacks();
+    legacyTileTransport = false;
     tileFlushAgain = false;
     tileVersions.clear();
     tileVersionsProject = "";
@@ -496,6 +510,52 @@
       tileFlushTimer = null;
       void flushTileSync();
     }, 12);
+  }
+
+  function clearTileFallback(layerId: string, tx: number, ty: number): void {
+    const key = tileKey(layerId, tx, ty);
+    const pending = pendingTileFallbacks.get(key);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pendingTileFallbacks.delete(key);
+  }
+
+  function clearTileFallbacks(): void {
+    for (const pending of pendingTileFallbacks.values()) {
+      clearTimeout(pending.timer);
+    }
+    pendingTileFallbacks.clear();
+  }
+
+  /**
+   * Schedules a legacy JSON fallback for a binary tile. Older room servers
+   * silently drop binary frames, leaving the cursor working but no pixels
+   * syncing; a missing ack promotes this connection to JSON tile messages.
+   */
+  function scheduleTileFallback(tile: TileBinaryPayload): void {
+    const key = tileKey(tile.layerId, tile.tx, tile.ty);
+    const previous = pendingTileFallbacks.get(key);
+    if (previous) clearTimeout(previous.timer);
+
+    const pending: PendingTileFallback = {
+      layerId: tile.layerId,
+      tx: tile.tx,
+      ty: tile.ty,
+      bytes: tile.bytes,
+      timer: setTimeout(() => {
+        if (pendingTileFallbacks.get(key) !== pending) return;
+        pendingTileFallbacks.delete(key);
+        if (!collab.connected) return;
+        legacyTileTransport = true;
+        collab.sendTile(
+          pending.layerId,
+          pending.tx,
+          pending.ty,
+          bytesToBase64(pending.bytes),
+        );
+      }, TILE_ACK_TIMEOUT_MS),
+    };
+    pendingTileFallbacks.set(key, pending);
   }
 
   function queueLayerTiles(
@@ -557,7 +617,19 @@
         const sendBatch: TileBinaryPayload[] = [];
         const flushSendBatch = (): void => {
           if (sendBatch.length === 0) return;
-          collab.sendTileBatch(sendBatch);
+          if (legacyTileTransport) {
+            for (const tile of sendBatch) {
+              collab.sendTile(
+                tile.layerId,
+                tile.tx,
+                tile.ty,
+                bytesToBase64(tile.bytes),
+              );
+            }
+          } else {
+            collab.sendTileBatch(sendBatch);
+            for (const tile of sendBatch) scheduleTileFallback(tile);
+          }
           sendBatch.length = 0;
         };
 
@@ -627,6 +699,7 @@
     ty: number,
     version: number,
   ): void {
+    clearTileFallback(layerId, tx, ty);
     if (!project.cloud) return;
     const pid = project.currentId;
     if (!pid) return;
