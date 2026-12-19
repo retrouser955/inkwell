@@ -1,5 +1,6 @@
 <script lang="ts">
   import "../app.css";
+  import PwaPrompts from "$lib/ui/PwaPrompts.svelte";
 
   let { children } = $props();
 
@@ -42,3 +43,4 @@
 </script>
 
 {@render children()}
+<PwaPrompts />

@@ -81,6 +81,11 @@ Android tablets.
 - A browser storage adapter backed by IndexedDB with the same project,
   reference, and gallery operations, plus browser downloads for PNG, JPG, and
   `.inkwell` exports and a hidden file input for project import.
+- Installable PWA for the web build: a web app manifest with regular and
+  maskable icons, a Workbox service worker that precaches the app shell for
+  offline launches, an in-app Install banner, an offline-ready notice, and a
+  Reload banner when a new deployment is waiting. Tauri builds never register
+  the service worker.
 - Discord-only account sign-in against a PocketBase server: a top-bar Account
   menu, manual OAuth2 redirect/code exchange shared by desktop and web (redirect
   to Discord, return to the app origin with `?code&state`, PKCE exchange through
@@ -222,6 +227,17 @@ Android tablets.
 yarn
 yarn tauri dev
 ```
+
+### Install as a web app (PWA)
+
+`yarn build` writes the static site to `build/` with `manifest.webmanifest`,
+`sw.js`, and the icons in `static/icons/`. Serve that folder over HTTPS (or
+localhost, for example with `yarn preview`) and use the browser's Install
+action or the in-app Install banner to install Inkwell as a standalone app.
+The app shell and local projects (IndexedDB) work offline; Discord sign-in,
+cloud projects, and realtime rooms still need a network connection. When a
+new build is deployed, the running app shows a Reload banner instead of
+reloading in the middle of a stroke.
 
 ### Discord sign-in (Phase 1) and cloud projects (Phase 2)
 
@@ -1418,3 +1434,6 @@ otifyPixelsChanged forwards that index list to listeners, and queueLayerTiles st
 - The main canvas no longer requests a desynchronized context, and partial stroke repaints clip to an integer, axis-aligned device-pixel bounding box in screen space (with the cached shadow redrawn inside the clip) instead of an antialiased document-space clip path. This avoids GPU/compositor artifacts and the full-canvas clip layer that could make stroke frames slower.
 - Opt-in perf HUD (src/lib/ui/PerfHud.svelte, src/lib/engine/perf.ts) enabled with ?perf in the URL or by quickly tapping the bottom-left Inkwell logo 5 times (stored under localStorage key inkwell.perf, so it works on Android where the URL cannot be edited; tap 5 times again to disable). It shows 500 ms rolling stats: fps, frame avg/max, rAF interval avg/max, screen draw avg/max and partial-frame %, document composite avg/max and partial %, dirty area, brush event ms avg/max, stamp count, stroke commit ms, plus doc size/layers/zoom/active layer/blend/brush/canvas backing resolution/DPR/CSS viewport.
 - `StrokeEntry` copies the committed rectangle into its own plain object. The brush passes reusable scratch rects to history, so sharing them made each undo restore an earlier snapshot into the newest stroke's region.
+- PWA support is web-only and uses `vite-plugin-pwa` (Workbox `generateSW`): `registerType: "prompt"`, `injectRegister: null`, scope and base `/`, `clientsClaim: true`, and `skipWaiting: false`. `src/lib/ui/PwaPrompts.svelte` registers `virtual:pwa-register` from `onMount` only when `isTauri()` is false and owns the Install, offline-ready, and Reload banners. The Reload button calls `updateServiceWorker(true)`; dismissing with Later leaves work untouched. Install dismissal is remembered for the session in `sessionStorage` under `inkwell.pwaInstallDismissed`.
+- `adapter-static` writes `build/index.html` after the client bundle exists, so Workbox cannot discover it by globbing. The precache list adds `/` through `additionalManifestEntries` with a per-build revision (`Date.now().toString(36)`) and uses `navigateFallback: "/"`; Vite preview does not serve `/index.html`, and offline launches plus OAuth-style `/?code&state` navigations work through `/`. Icons and `manifest.webmanifest` are excluded from `globPatterns` and supplied once by `includeAssets` and the manifest icons list so no precache entry is duplicated.
+- The manifest uses the app's dark `#2b2b2b` theme/background, `display: "standalone"`, the existing `512x512` app icon for `any`, a flattened full-bleed `#F4E7D0` version of it for the `512x512` maskable icon, and a `180x180` `apple-touch-icon`. `app.html` carries the theme-color, description, and iOS web-app meta tags.
