@@ -1467,12 +1467,13 @@
 
       if (file.size > LARGE_IMPORT_BYTES) showToast("Importing image...");
 
+      let decoded: OffscreenCanvas | null = null;
       try {
-        const canvas = await decodeImageFile(file);
+        decoded = await decodeImageFile(file);
         if (workspace?.document !== doc) return;
 
         const layer = doc.importImageAsLayer(
-          canvas,
+          decoded,
           file.name,
           !multiple && tools.adjustAfterImport,
         );
@@ -1492,6 +1493,13 @@
         showToast(
           error instanceof Error ? error.message : "Could not read image",
         );
+      } finally {
+        // Release the decode canvas now; WebKit otherwise keeps its backing
+        // store around until GC and counts it against the canvas memory cap.
+        if (decoded) {
+          decoded.width = 1;
+          decoded.height = 1;
+        }
       }
     }
 

@@ -8,6 +8,7 @@ import type { BlendMode, Layer } from "./layer";
 import {
   compositeDocument,
   createCompositeBuffers,
+  releaseCanvas,
 } from "./renderer";
 import type { CompositeBuffers } from "./renderer";
 import { fitPlacement } from "./importImage";
@@ -647,6 +648,7 @@ export class Document {
         }
 
         this.selection.replaceMask(mask, newBounds);
+        releaseCanvas(mask);
 
         if (maskRect && selectionContext) {
           maskAfter = selectionContext.getImageData(
@@ -1197,6 +1199,7 @@ export class Document {
       : "source-over";
     context.drawImage(fill, rect.x, rect.y);
     context.restore();
+    releaseCanvas(fill);
     markLayerDirty(layer);
     this.notifyPixelsChanged(layer.id, rect);
 
@@ -1390,6 +1393,7 @@ export class Document {
     const newMask = new OffscreenCanvas(this.width, this.height);
     const newMaskContext = newMask.getContext("2d");
     if (!newMaskContext) {
+      releaseCanvas(newMask);
       this.removeLayerObject(layer.id);
       this.activeLayerId = this.fallbackActiveId(previousActiveId);
       return false;
@@ -1421,6 +1425,7 @@ export class Document {
       : null;
 
     this.selection.replaceMask(newMask, newMaskBounds);
+    releaseCanvas(newMask);
 
     const maskAfter = maskRect
       ? this.selection.mask
@@ -1750,6 +1755,8 @@ export class Document {
     const newMask = new OffscreenCanvas(this.width, this.height);
     const newMaskContext = newMask.getContext("2d");
     if (!croppedMaskContext || !newMaskContext) {
+      releaseCanvas(croppedMask);
+      releaseCanvas(newMask);
       this.cancelTransform();
       return;
     }
@@ -1776,6 +1783,7 @@ export class Document {
       matrix.f,
     );
     newMaskContext.drawImage(croppedMask, 0, 0);
+    releaseCanvas(croppedMask);
 
     const newMaskBounds = scanMaskBounds(newMask, newBounds);
     const maskUnion = clampRect(
@@ -1791,6 +1799,7 @@ export class Document {
       this.height,
     );
     if (!maskUnion) {
+      releaseCanvas(newMask);
       this.cancelTransform();
       return;
     }
@@ -1802,6 +1811,7 @@ export class Document {
       maskUnion.height,
     );
     this.selection.replaceMask(newMask, newMaskBounds);
+    releaseCanvas(newMask);
 
     this.pushHistory(
       new TransformEntry(

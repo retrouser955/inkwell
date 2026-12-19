@@ -4,6 +4,7 @@ import type { Document, Layer } from "../document";
 import {
   compositeDocument,
   createCompositeBuffers,
+  releaseCanvas,
 } from "../renderer";
 import {
   MANIFEST_APP,
@@ -81,53 +82,64 @@ export async function makeThumbnail(
   }
 
   let composite: OffscreenCanvas | null = null;
-  const provided =
-    doc.compositeCanvasProvider === null
-      ? null
-      : doc.compositeCanvasProvider();
-  if (
-    provided &&
-    provided.width === doc.width &&
-    provided.height === doc.height
-  ) {
-    composite = provided;
-  } else {
-    composite = new OffscreenCanvas(doc.width, doc.height);
-    const compositeContext = composite.getContext("2d");
-    if (!compositeContext) {
+  let ownsComposite = false;
+  let thumbnail: OffscreenCanvas | null = null;
+  try {
+    const provided =
+      doc.compositeCanvasProvider === null
+        ? null
+        : doc.compositeCanvasProvider();
+    if (
+      provided &&
+      provided.width === doc.width &&
+      provided.height === doc.height
+    ) {
+      composite = provided;
+    } else {
+      ownsComposite = true;
+      composite = new OffscreenCanvas(doc.width, doc.height);
+      const compositeContext = composite.getContext("2d");
+      if (!compositeContext) {
+        throw new Error("Could not create a thumbnail canvas.");
+      }
+
+      const buffers = createCompositeBuffers(doc.width, doc.height);
+      if (!buffers) {
+        throw new Error("Could not create a thumbnail canvas.");
+      }
+
+      try {
+        compositeDocument(doc, compositeContext, buffers);
+      } finally {
+        buffers.dispose();
+      }
+    }
+
+    const scale = Math.min(
+      1,
+      maxSize / Math.max(doc.width, doc.height),
+    );
+    const width = Math.max(1, Math.round(doc.width * scale));
+    const height = Math.max(1, Math.round(doc.height * scale));
+
+    thumbnail = new OffscreenCanvas(width, height);
+    const thumbnailContext = thumbnail.getContext("2d");
+    if (!thumbnailContext) {
       throw new Error("Could not create a thumbnail canvas.");
     }
 
-    const buffers = createCompositeBuffers(doc.width, doc.height);
-    if (!buffers) {
-      throw new Error("Could not create a thumbnail canvas.");
-    }
+    thumbnailContext.imageSmoothingEnabled = true;
+    thumbnailContext.imageSmoothingQuality = "low";
+    thumbnailContext.drawImage(composite, 0, 0, width, height);
 
-    compositeDocument(doc, compositeContext, buffers);
-    buffers.dispose();
+    const blob = await thumbnail.convertToBlob({ type: "image/png" });
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    if (cacheable) thumbnailCache.set(doc, { signature, bytes });
+    return bytes;
+  } finally {
+    if (ownsComposite) releaseCanvas(composite);
+    releaseCanvas(thumbnail);
   }
-
-  const scale = Math.min(
-    1,
-    maxSize / Math.max(doc.width, doc.height),
-  );
-  const width = Math.max(1, Math.round(doc.width * scale));
-  const height = Math.max(1, Math.round(doc.height * scale));
-
-  const thumbnail = new OffscreenCanvas(width, height);
-  const thumbnailContext = thumbnail.getContext("2d");
-  if (!thumbnailContext) {
-    throw new Error("Could not create a thumbnail canvas.");
-  }
-
-  thumbnailContext.imageSmoothingEnabled = true;
-  thumbnailContext.imageSmoothingQuality = "low";
-  thumbnailContext.drawImage(composite, 0, 0, width, height);
-
-  const blob = await thumbnail.convertToBlob({ type: "image/png" });
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  if (cacheable) thumbnailCache.set(doc, { signature, bytes });
-  return bytes;
 }
 
 /** Hashes every layer property and pixel version the flattened stack reads. */

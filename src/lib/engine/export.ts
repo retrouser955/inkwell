@@ -2,6 +2,7 @@ import type { Document } from "./document";
 import {
   compositeDocument,
   createCompositeBuffers,
+  releaseCanvas,
 } from "./renderer";
 
 export type ImageBackground = "white" | "transparent";
@@ -30,24 +31,28 @@ async function renderImage(
   quality?: number,
 ): Promise<Uint8Array> {
   const canvas = new OffscreenCanvas(doc.width, doc.height);
-  const context = canvas.getContext("2d");
-  if (!context) {
-    throw new Error("Could not create an export canvas.");
-  }
-
   const buffers = createCompositeBuffers(doc.width, doc.height);
-  if (!buffers) {
-    throw new Error("Could not create an export canvas.");
+  try {
+    const context = canvas.getContext("2d");
+    if (!context) {
+      throw new Error("Could not create an export canvas.");
+    }
+    if (!buffers) {
+      throw new Error("Could not create an export canvas.");
+    }
+
+    compositeDocument(
+      doc,
+      context,
+      buffers,
+      whiteBackground ? "#ffffff" : null,
+    );
+    buffers.dispose();
+
+    const blob = await canvas.convertToBlob({ type, quality });
+    return new Uint8Array(await blob.arrayBuffer());
+  } finally {
+    buffers?.dispose();
+    releaseCanvas(canvas);
   }
-
-  compositeDocument(
-    doc,
-    context,
-    buffers,
-    whiteBackground ? "#ffffff" : null,
-  );
-  buffers.dispose();
-
-  const blob = await canvas.convertToBlob({ type, quality });
-  return new Uint8Array(await blob.arrayBuffer());
 }

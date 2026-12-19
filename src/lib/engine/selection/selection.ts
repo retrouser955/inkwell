@@ -30,7 +30,6 @@ const MAX_WAND_TOLERANCE = 255;
  * squares outline are cached and rebuilt only when the mask version changes.
  */
 export class Selection {
-  readonly mask: OffscreenCanvas;
   readonly width: number;
   readonly height: number;
   /** Tight box around pixels with alpha > 0, or null when nothing is selected. */
@@ -38,9 +37,16 @@ export class Selection {
   /** Bumped on every mask change, including undo and redo. */
   version = 0;
 
-  private readonly maskContext: OffscreenCanvasRenderingContext2D;
-  private readonly temp: OffscreenCanvas;
-  private readonly tempContext: OffscreenCanvasRenderingContext2D;
+  /**
+   * The mask and scratch canvases are allocated on first use. Documents that
+   * never use a selection avoid two document-sized canvases (a large share of
+   * WebKit's per-page canvas memory budget on iPad).
+   */
+  private maskCanvas: OffscreenCanvas | null = null;
+  private maskCtx: OffscreenCanvasRenderingContext2D | null = null;
+  private tempCanvas: OffscreenCanvas | null = null;
+  private tempCtx: OffscreenCanvasRenderingContext2D | null = null;
+
   private readonly onChange: () => void;
   private history: History | null = null;
 
@@ -67,20 +73,48 @@ export class Selection {
     this.width = width;
     this.height = height;
     this.onChange = onChange;
+  }
 
-    this.mask = new OffscreenCanvas(width, height);
-    const maskContext = this.mask.getContext("2d");
-    if (!maskContext) {
+  get mask(): OffscreenCanvas {
+    this.ensureMask();
+    return this.maskCanvas as OffscreenCanvas;
+  }
+
+  private get maskContext(): OffscreenCanvasRenderingContext2D {
+    this.ensureMask();
+    return this.maskCtx as OffscreenCanvasRenderingContext2D;
+  }
+
+  private get temp(): OffscreenCanvas {
+    this.ensureTemp();
+    return this.tempCanvas as OffscreenCanvas;
+  }
+
+  private get tempContext(): OffscreenCanvasRenderingContext2D {
+    this.ensureTemp();
+    return this.tempCtx as OffscreenCanvasRenderingContext2D;
+  }
+
+  private ensureMask(): void {
+    if (this.maskCtx) return;
+    const canvas = new OffscreenCanvas(this.width, this.height);
+    const context = canvas.getContext("2d");
+    if (!context) {
       throw new Error("Selection mask needs a 2D context.");
     }
-    this.maskContext = maskContext;
+    this.maskCanvas = canvas;
+    this.maskCtx = context;
+  }
 
-    this.temp = new OffscreenCanvas(width, height);
-    const tempContext = this.temp.getContext("2d");
-    if (!tempContext) {
+  private ensureTemp(): void {
+    if (this.tempCtx) return;
+    const canvas = new OffscreenCanvas(this.width, this.height);
+    const context = canvas.getContext("2d");
+    if (!context) {
       throw new Error("Selection scratch mask needs a 2D context.");
     }
-    this.tempContext = tempContext;
+    this.tempCanvas = canvas;
+    this.tempCtx = context;
   }
 
   attachHistory(history: History | null): void {
@@ -111,10 +145,19 @@ export class Selection {
       this.featherBlur = null;
     }
 
-    this.mask.width = 1;
-    this.mask.height = 1;
-    this.temp.width = 1;
-    this.temp.height = 1;
+    if (this.maskCanvas) {
+      this.maskCanvas.width = 1;
+      this.maskCanvas.height = 1;
+    }
+    this.maskCanvas = null;
+    this.maskCtx = null;
+    if (this.tempCanvas) {
+      this.tempCanvas.width = 1;
+      this.tempCanvas.height = 1;
+    }
+    this.tempCanvas = null;
+    this.tempCtx = null;
+    this.tempDirtyRect = null;
   }
 
   /**
@@ -1071,6 +1114,10 @@ export class Selection {
       this.featherSource.width !== width ||
       this.featherSource.height !== height
     ) {
+      if (this.featherSource) {
+        this.featherSource.width = 1;
+        this.featherSource.height = 1;
+      }
       this.featherSource = new OffscreenCanvas(width, height);
     }
     if (
@@ -1078,6 +1125,10 @@ export class Selection {
       this.featherBlur.width !== width ||
       this.featherBlur.height !== height
     ) {
+      if (this.featherBlur) {
+        this.featherBlur.width = 1;
+        this.featherBlur.height = 1;
+      }
       this.featherBlur = new OffscreenCanvas(width, height);
     }
 
