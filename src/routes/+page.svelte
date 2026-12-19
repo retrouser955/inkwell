@@ -26,6 +26,7 @@
   import { History } from "$lib/engine/history";
   import type { Rect } from "$lib/engine/history";
   import { ViewportInput } from "$lib/engine/input";
+  import { perf } from "$lib/engine/perf";
   import { loadFromBytes } from "$lib/engine/project/deserialize";
   import { saveToBytes } from "$lib/engine/project/serialize";
   import { Canvas2DRenderer } from "$lib/engine/renderer";
@@ -50,6 +51,7 @@
   import Gallery from "$lib/ui/Gallery.svelte";
   import ImportChooser from "$lib/ui/ImportChooser.svelte";
   import Logo from "$lib/ui/Logo.svelte";
+  import PerfHud from "$lib/ui/PerfHud.svelte";
   import ReferenceWindow from "$lib/ui/ReferenceWindow.svelte";
   import SelectionBar from "$lib/ui/SelectionBar.svelte";
   import Toast from "$lib/ui/Toast.svelte";
@@ -68,6 +70,11 @@
   let toastMessage = $state("");
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let galleryOpen = $state(true);
+  const PERF_STORAGE_KEY = "inkwell.perf";
+  let perfEnabled = $state(false);
+  let perfInitialized = false;
+  let brandTapCount = 0;
+  let brandTapTimer: ReturnType<typeof setTimeout> | null = null;
   let altEyedropperActive = false;
   let pendingImportFiles = $state<File[]>([]);
   let importChooserOpen = $state(false);
@@ -358,6 +365,61 @@
       toastTimer = null;
     }, 1500);
   };
+
+  function readPerfEnabled(): boolean {
+    if (typeof window === "undefined") return false;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.has("perf") && params.get("perf") !== "0") return true;
+      return window.localStorage.getItem(PERF_STORAGE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  }
+
+  function togglePerf(): void {
+    const next = !perfEnabled;
+    perfEnabled = next;
+    perf.enabled = next;
+    if (next) perf.reset();
+    try {
+      if (next) window.localStorage.setItem(PERF_STORAGE_KEY, "1");
+      else window.localStorage.removeItem(PERF_STORAGE_KEY);
+    } catch {
+      // localStorage can be unavailable in restricted webviews.
+    }
+    showToast(next ? "Perf HUD on" : "Perf HUD off");
+  }
+
+  function handleBrandTap(): void {
+    brandTapCount++;
+    if (brandTapTimer !== null) clearTimeout(brandTapTimer);
+    if (brandTapCount >= 5) {
+      brandTapCount = 0;
+      brandTapTimer = null;
+      togglePerf();
+      return;
+    }
+    brandTapTimer = setTimeout(() => {
+      brandTapCount = 0;
+      brandTapTimer = null;
+    }, 1500);
+  }
+
+  function perfInfo(): string {
+    const current = workspace;
+    if (!current) return "no workspace mounted";
+    const doc = current.document;
+    const layer = doc.activeLayer;
+    const canvas = canvasElement;
+    const dpr = typeof window === "undefined" ? 1 : window.devicePixelRatio || 1;
+    const view = typeof window === "undefined" ? "" : `${window.innerWidth}x${window.innerHeight} css`;
+    return (
+      `doc ${doc.width}x${doc.height} · ${doc.layers.length} layers · zoom ${current.viewport.zoom.toFixed(2)} · ` +
+      `${layer.blend}${layer.clipped ? " clipped" : ""} · ${tools.activeBrushId} size ${tools.size} · ` +
+      `canvas ${canvas?.width ?? 0}x${canvas?.height ?? 0} px @${dpr.toFixed(2)} dpr · view ${view}`
+    );
+  }
 
   const activeBrush = $derived(getBrushPreset(tools.activeBrushId));
 
@@ -1925,6 +1987,15 @@
   });
 
   $effect(() => {
+    if (perfInitialized) return;
+    perfInitialized = true;
+    const enabled = readPerfEnabled();
+    perfEnabled = enabled;
+    perf.enabled = enabled;
+    if (enabled) perf.reset();
+  });
+
+  $effect(() => {
     const canvas = canvasElement;
     if (!canvas) return;
 
@@ -2260,6 +2331,7 @@
         />
       {/each}
     {/if}
+    <PerfHud enabled={perfEnabled} info={perfInfo} />
     <Toast message={toastMessage} />
     {#if importChooserOpen}
       <ImportChooser
@@ -2284,10 +2356,10 @@
     {/if}
   </div>
 
-  <div class="brand">
+  <button type="button" class="brand" onclick={handleBrandTap}>
     <Logo size={18} />
     <span>Inkwell</span>
-  </div>
+  </button>
 </main>
 
 <style>
@@ -2342,14 +2414,22 @@
     position: absolute;
     left: 16px;
     bottom: 12px;
+    z-index: 3;
     display: flex;
     align-items: center;
     gap: 7px;
+    padding: 0;
+    border: 0;
+    background: transparent;
     color: #e6e6e6;
+    font-family: inherit;
     font-size: 14px;
     font-weight: 600;
     letter-spacing: 0.04em;
     opacity: 0.75;
-    pointer-events: none;
+    pointer-events: auto;
+    cursor: default;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
   }
 </style>

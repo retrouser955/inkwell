@@ -4,6 +4,7 @@ import type { History } from "./history";
 import type { SelectTool } from "./selection/selectTool";
 import type { TransformTool } from "./selection/transform";
 import { Stabilizer } from "./stabilizer";
+import { perf } from "./perf";
 import type { StabPoint } from "./stabilizer";
 import type { DocPoint, Viewport } from "./viewport";
 
@@ -884,6 +885,7 @@ export class ViewportInput {
       this.scratchDocPoint,
     );
     const isPen = event.pointerType === "pen";
+    const beginStart = perf.enabled ? performance.now() : 0;
     const started = this.brush.begin(
       docPoint.docX,
       docPoint.docY,
@@ -891,6 +893,7 @@ export class ViewportInput {
       isPen ? event.tiltX : 0,
       isPen ? event.tiltY : 0,
     );
+    if (perf.enabled) perf.recordBrushEvent(performance.now() - beginStart);
     event.preventDefault();
     if (!started) return;
 
@@ -913,6 +916,7 @@ export class ViewportInput {
   }
 
   private extendStroke(event: PointerEvent, lift = false): void {
+    const perfStart = perf.enabled ? performance.now() : 0;
     const isPen = event.pointerType === "pen";
     const coalesced = event.getCoalescedEvents
       ? event.getCoalescedEvents()
@@ -939,6 +943,7 @@ export class ViewportInput {
       );
     }
     if (this.ropeActive) this.onRope();
+    if (perf.enabled) perf.recordBrushEvent(performance.now() - perfStart);
   }
 
   private extendStrokePoint(
@@ -1004,15 +1009,19 @@ export class ViewportInput {
 
     this.strokePointerId = null;
     this.stabilizer.end();
+    const finishStart = perf.enabled ? performance.now() : 0;
     this.brush.beginBatch();
     try {
       this.flushStabilizer();
     } finally {
       this.brush.endBatch();
     }
+    if (perf.enabled) perf.recordBrushEvent(performance.now() - finishStart);
     this.ropeActive = false;
     this.onRope();
+    const commitStart = perf.enabled ? performance.now() : 0;
     this.brush.end();
+    if (perf.enabled) perf.recordCommit(performance.now() - commitStart);
     this.onStrokePreview?.("end", 0, 0);
     this.releasePointerCapture(pointerId);
   }

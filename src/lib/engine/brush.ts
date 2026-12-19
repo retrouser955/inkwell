@@ -12,6 +12,7 @@ import type { Document, Layer } from "./document";
 import { StrokeEntry } from "./history";
 import type { History, Rect } from "./history";
 import { markLayerDirty } from "./layer";
+import { perf } from "./perf";
 import type { StabilizerSettings } from "./stabilizer";
 
 export type BrushMode = "brush" | "eraser";
@@ -605,6 +606,7 @@ export class BrushEngine {
 
     const mask = this.tipMask;
     if (!mask) return;
+    if (perf.enabled) perf.recordStamp();
 
     const dynamics = this.preset.dynamics;
     const effectiveSize = this.effectiveSize(pressure, tiltX, tiltY);

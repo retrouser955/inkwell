@@ -1,6 +1,7 @@
 import type { Document, Layer } from "./document";
 import type { Rect } from "./history";
 import { BLEND_MODES, blendToCompositeOperation } from "./layer";
+import { perf } from "./perf";
 import type { Viewport } from "./viewport";
 
 export interface Renderer {
@@ -605,7 +606,9 @@ export class Canvas2DRenderer implements Renderer {
     if (this.screenWidth <= 0 || this.screenHeight <= 0) return;
     if (!this.ensureBuffers()) return;
 
+    const perfStart = perf.enabled ? performance.now() : 0;
     this.compositeIfNeeded();
+    const drawStart = perf.enabled ? performance.now() : 0;
 
     const context = this.context;
     const dpr = this.devicePixelRatio;
@@ -634,12 +637,16 @@ export class Canvas2DRenderer implements Renderer {
     } else {
       this.drawFull(context, composite, m, dpr);
     }
+    const drawEnd = perf.enabled ? performance.now() : 0;
 
     this.docDirtyValid = false;
     this.compositeFullDirty = false;
 
     if (!composite) {
       this.screenFrameValid = false;
+      if (perf.enabled) {
+        perf.recordFrame(canPartial, perfStart, drawStart, drawEnd, performance.now());
+      }
       return;
     }
 
@@ -660,6 +667,10 @@ export class Canvas2DRenderer implements Renderer {
     this.frameScreenHeight = this.screenHeight;
     this.frameDocWidth = this.document.width;
     this.frameDocHeight = this.document.height;
+
+    if (perf.enabled) {
+      perf.recordFrame(canPartial, perfStart, drawStart, drawEnd, performance.now());
+    }
   }
 
   /** Full background, cached shadow, cached composite, and overlays. */
@@ -1202,7 +1213,15 @@ export class Canvas2DRenderer implements Renderer {
           const target = this.documentContext;
           const buffers = this.buffers;
           if (target && buffers) {
+            const compositeStart = perf.enabled ? performance.now() : 0;
             compositeDocumentRegion(document, target, buffers, dirty);
+            if (perf.enabled) {
+              perf.recordComposite(
+                "partial",
+                performance.now() - compositeStart,
+                dirty.width * dirty.height,
+              );
+            }
             this.markCompositeRegionDirty(dirty);
             this.compositeBaseSignature = baseSignature;
             this.compositeSignature = this.layerSignature(false);
@@ -1250,7 +1269,15 @@ export class Canvas2DRenderer implements Renderer {
     const buffers = this.buffers;
     if (!target || !buffers) return;
 
+    const compositeStart = perf.enabled ? performance.now() : 0;
     compositeDocument(this.document, target, buffers);
+    if (perf.enabled) {
+      perf.recordComposite(
+        "full",
+        performance.now() - compositeStart,
+        this.document.width * this.document.height,
+      );
+    }
     this.compositeFullDirty = true;
     this.docDirtyValid = false;
     this.compositeSignature = this.layerSignature(false);
