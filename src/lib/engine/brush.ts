@@ -179,6 +179,7 @@ export class BrushEngine {
 
     this.active = true;
     this.batchOpen = false;
+    this.document.strokeGeneration++;
     this.directTool =
       this.preset.blend === "smudge"
         ? "smudge"

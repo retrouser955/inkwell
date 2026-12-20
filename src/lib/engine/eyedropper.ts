@@ -61,6 +61,31 @@ function clamp(value: number, min: number, max: number): number {
   return value < min ? min : value > max ? max : value;
 }
 
+function averageRegion(data: Uint8ClampedArray, regionSize: number): SampledColor | null {
+  let alphaSum = 0;
+  let redSum = 0;
+  let greenSum = 0;
+  let blueSum = 0;
+
+  for (let index = 0; index < data.length; index += 4) {
+    const alpha = data[index + 3];
+    alphaSum += alpha;
+    redSum += data[index] * alpha;
+    greenSum += data[index + 1] * alpha;
+    blueSum += data[index + 2] * alpha;
+  }
+
+  if (alphaSum === 0) return null;
+
+  const pixelCount = regionSize * regionSize;
+  return {
+    r: Math.round(redSum / alphaSum),
+    g: Math.round(greenSum / alphaSum),
+    b: Math.round(blueSum / alphaSum),
+    a: Math.round(alphaSum / pixelCount),
+  };
+}
+
 /**
  * Reads tiny color samples and loupe pixels from the composited artwork. The
  * scratch canvases are reused so picking never allocates document-sized data.
@@ -74,6 +99,8 @@ export class Eyedropper {
   private source: CanvasImageSource | null = null;
   private sourceWidth = 0;
   private sourceHeight = 0;
+  /** GPU composite readback path, used instead of an OffscreenCanvas. */
+  private compositeRenderer: Renderer | null = null;
 
   constructor() {
     this.sampleCanvas = new OffscreenCanvas(SAMPLE_MAX, SAMPLE_MAX);
@@ -106,12 +133,24 @@ export class Eyedropper {
     size: EyedropperSize,
     source: EyedropperSource,
   ): SampledColor | null {
+    if (source === "all" && renderer.readCompositeRegion) {
+      return this.sampleGpuComposite(
+        renderer,
+        doc.width,
+        doc.height,
+        docX,
+        docY,
+        size,
+      );
+    }
+
     const canvas =
       source === "all"
         ? renderer.getCompositeCanvas()
         : doc.activeLayer.canvas;
     if (!canvas) return null;
 
+    this.compositeRenderer = null;
     return this.sampleRegion(
       canvas,
       doc.width,
@@ -120,6 +159,49 @@ export class Eyedropper {
       docY,
       size,
     );
+  }
+
+  private regionRect(
+    sourceWidth: number,
+    sourceHeight: number,
+    x: number,
+    y: number,
+    size: EyedropperSize,
+  ): { x: number; y: number; size: number } {
+    const regionSize = Math.min(size, sourceWidth, sourceHeight);
+    const centerX = clamp(Math.round(x), 0, sourceWidth - 1);
+    const centerY = clamp(Math.round(y), 0, sourceHeight - 1);
+    const half = Math.floor(regionSize / 2);
+    return {
+      x: clamp(centerX - half, 0, sourceWidth - regionSize),
+      y: clamp(centerY - half, 0, sourceHeight - regionSize),
+      size: regionSize,
+    };
+  }
+
+  private sampleGpuComposite(
+    renderer: Renderer,
+    sourceWidth: number,
+    sourceHeight: number,
+    x: number,
+    y: number,
+    size: EyedropperSize,
+  ): SampledColor | null {
+    if (sourceWidth <= 0 || sourceHeight <= 0) return null;
+    const rect = this.regionRect(sourceWidth, sourceHeight, x, y, size);
+    const image = renderer.readCompositeRegion?.(
+      rect.x,
+      rect.y,
+      rect.size,
+      rect.size,
+    );
+    if (!image) return null;
+
+    this.source = null;
+    this.compositeRenderer = renderer;
+    this.sourceWidth = sourceWidth;
+    this.sourceHeight = sourceHeight;
+    return averageRegion(image.data, rect.size);
   }
 
   /**
@@ -157,15 +239,12 @@ export class Eyedropper {
     this.source = source;
     this.sourceWidth = sourceWidth;
     this.sourceHeight = sourceHeight;
+    this.compositeRenderer = null;
 
     if (sourceWidth <= 0 || sourceHeight <= 0) return null;
 
-    const regionSize = Math.min(size, sourceWidth, sourceHeight);
-    const centerX = clamp(Math.round(x), 0, sourceWidth - 1);
-    const centerY = clamp(Math.round(y), 0, sourceHeight - 1);
-    const half = Math.floor(regionSize / 2);
-    const regionX = clamp(centerX - half, 0, sourceWidth - regionSize);
-    const regionY = clamp(centerY - half, 0, sourceHeight - regionSize);
+    const rect = this.regionRect(sourceWidth, sourceHeight, x, y, size);
+    const regionSize = rect.size;
 
     const context = this.sampleContext;
     context.setTransform(1, 0, 0, 1, 0, 0);
@@ -174,8 +253,8 @@ export class Eyedropper {
     context.clearRect(0, 0, SAMPLE_MAX, SAMPLE_MAX);
     context.drawImage(
       source,
-      regionX,
-      regionY,
+      rect.x,
+      rect.y,
       regionSize,
       regionSize,
       0,
@@ -190,29 +269,7 @@ export class Eyedropper {
       regionSize,
       regionSize,
     ).data;
-
-    let alphaSum = 0;
-    let redSum = 0;
-    let greenSum = 0;
-    let blueSum = 0;
-
-    for (let index = 0; index < data.length; index += 4) {
-      const alpha = data[index + 3];
-      alphaSum += alpha;
-      redSum += data[index] * alpha;
-      greenSum += data[index + 1] * alpha;
-      blueSum += data[index + 2] * alpha;
-    }
-
-    if (alphaSum === 0) return null;
-
-    const pixelCount = regionSize * regionSize;
-    return {
-      r: Math.round(redSum / alphaSum),
-      g: Math.round(greenSum / alphaSum),
-      b: Math.round(blueSum / alphaSum),
-      a: Math.round(alphaSum / pixelCount),
-    };
+    return averageRegion(data, regionSize);
   }
 
   /**
@@ -226,6 +283,20 @@ export class Eyedropper {
     context.globalAlpha = 1;
     context.globalCompositeOperation = "source-over";
     context.clearRect(0, 0, LOUPE_SIZE, LOUPE_SIZE);
+
+    const gpuRenderer = this.compositeRenderer;
+    if (gpuRenderer && gpuRenderer.readCompositeRegion) {
+      const centerX = clamp(Math.round(docX), 0, this.sourceWidth - 1);
+      const centerY = clamp(Math.round(docY), 0, this.sourceHeight - 1);
+      const image = gpuRenderer.readCompositeRegion(
+        centerX - LOUPE_HALF,
+        centerY - LOUPE_HALF,
+        LOUPE_SIZE,
+        LOUPE_SIZE,
+      );
+      if (image) this.loupeImage.data.set(image.data);
+      return this.loupeImage;
+    }
 
     const source = this.source;
     if (source) {

@@ -81,6 +81,17 @@ export async function makeThumbnail(
     if (cached && cached.signature === signature) return cached.bytes;
   }
 
+  const gpuThumbnail =
+    doc.compositeThumbnailProvider === null
+      ? null
+      : doc.compositeThumbnailProvider(maxSize);
+  if (gpuThumbnail) {
+    const blob = await gpuThumbnail.convertToBlob({ type: "image/png" });
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    if (cacheable) thumbnailCache.set(doc, { signature, bytes });
+    return bytes;
+  }
+
   let composite: OffscreenCanvas | null = null;
   let ownsComposite = false;
   let thumbnail: OffscreenCanvas | null = null;

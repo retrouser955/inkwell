@@ -29,7 +29,8 @@
   import { perf } from "$lib/engine/perf";
   import { loadFromBytes } from "$lib/engine/project/deserialize";
   import { saveToBytes } from "$lib/engine/project/serialize";
-  import { Canvas2DRenderer } from "$lib/engine/renderer";
+  import type { Renderer } from "$lib/engine/renderer";
+  import { createRenderer } from "$lib/engine/rendererFactory";
   import { SelectTool } from "$lib/engine/selection/selectTool";
   import { TransformTool } from "$lib/engine/selection/transform";
   import { Viewport } from "$lib/engine/viewport";
@@ -160,13 +161,13 @@
     unsubscribeTransform: () => void;
     unsubscribePixels: () => void;
     input: ViewportInput;
-    renderer: Canvas2DRenderer;
+    renderer: Renderer;
     eyedropper: Eyedropper;
     selectTool: SelectTool;
     transformTool: TransformTool;
   }
 
-  let workspace: Workspace | null = null;
+  let workspace = $state.raw<Workspace | null>(null);
 
   /** Sizes the screen-space overlay to the viewport in device pixels. */
   const resizeRopeOverlay = () => {
@@ -415,7 +416,7 @@
     const dpr = typeof window === "undefined" ? 1 : window.devicePixelRatio || 1;
     const view = typeof window === "undefined" ? "" : `${window.innerWidth}x${window.innerHeight} css`;
     return (
-      `doc ${doc.width}x${doc.height} · ${doc.layers.length} layers · zoom ${current.viewport.zoom.toFixed(2)} · ` +
+      `${current.renderer.backend} · doc ${doc.width}x${doc.height} · ${doc.layers.length} layers · zoom ${current.viewport.zoom.toFixed(2)} · ` +
       `${layer.blend}${layer.clipped ? " clipped" : ""} · ${tools.activeBrushId} size ${tools.size} · ` +
       `canvas ${canvas?.width ?? 0}x${canvas?.height ?? 0} px @${dpr.toFixed(2)} dpr · view ${view}`
     );
@@ -870,7 +871,7 @@
 
     untrack(() => layers.attach(inkDocument));
     const viewport = new Viewport();
-    const renderer = new Canvas2DRenderer(canvas, inkDocument, viewport);
+    const renderer = createRenderer(canvas, inkDocument, viewport);
     const unsubscribeChange = inkDocument.onChange(() => {
       renderer.markDirty();
       hasSelection = !inkDocument.selection.isEmpty();

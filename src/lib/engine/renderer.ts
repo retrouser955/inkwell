@@ -5,6 +5,7 @@ import { perf } from "./perf";
 import type { Viewport } from "./viewport";
 
 export interface Renderer {
+  readonly backend: "canvas2d" | "webgl2";
   resize(
     screenWidth: number,
     screenHeight: number,
@@ -13,19 +14,30 @@ export interface Renderer {
   markDirty(): void;
   /** Flattened document composite, recomposited if it is stale. */
   getCompositeCanvas(): OffscreenCanvas | null;
+  /**
+   * Optional direct readback for renderers whose composite lives on the GPU.
+   * Returns straight-alpha pixels in a `width x height` ImageData; pixels
+   * outside the document are transparent.
+   */
+  readCompositeRegion?(
+    docX: number,
+    docY: number,
+    width: number,
+    height: number,
+  ): ImageData | null;
   destroy(): void;
 }
 
 const BACKGROUND_COLOR = "#2b2b2b";
 const SHADOW_BLUR = 24;
 const SHADOW_OFFSET_Y = 8;
-const PIXELATED_ZOOM = 2;
+export const PIXELATED_ZOOM = 2;
 const ANTS_DASH_LENGTH = 4;
 const ANTS_TICK_MS = 100;
 const ANTS_OFFSET_CYCLE = 8;
 const ANTS_CULL_PADDING = 8;
 
-interface AntsLoop {
+export interface AntsLoop {
   points: Float32Array;
   minDocX: number;
   minDocY: number;
@@ -382,6 +394,7 @@ function clearArea(
  * cached result.
  */
 export class Canvas2DRenderer implements Renderer {
+  readonly backend = "canvas2d" as const;
   private readonly canvas: HTMLCanvasElement;
   private readonly context: CanvasRenderingContext2D;
   private readonly document: Document;
@@ -1334,26 +1347,37 @@ export class Canvas2DRenderer implements Renderer {
   }
 
   private layerSignature(ignoreActiveLayerPixels: boolean): number {
-    let hash = FNV_OFFSET_BASIS;
-    const layers = this.document.layers;
-    const activeLayerId = this.document.activeLayerId;
-
-    for (let i = 0; i < layers.length; i++) {
-      const layer = layers[i];
-      hash = hashString(hash, layer.id);
-      hash = hashNumber(hash, layer.visible ? 1 : 0);
-      hash = hashNumber(hash, layer.clipped ? 1 : 0);
-      if (!(ignoreActiveLayerPixels && layer.id === activeLayerId)) {
-        hash = hashNumber(hash, layer.dirtyVersion);
-      }
-      hash = hashNumber(hash, Math.round(layer.opacity * 1000));
-      hash = hashNumber(hash, BLEND_MODES.indexOf(layer.blend));
-    }
-
-    hash = hashNumber(hash, this.document.transformVersion);
-    hash = hashNumber(hash, this.document.externalPixelVersion);
-    return hashString(hash, activeLayerId);
+    return computeLayerSignature(this.document, ignoreActiveLayerPixels);
   }
+}
+
+/**
+ * Hashes layer properties, order, active target, and pixel versions read by
+ * the compositor. Shared by the Canvas2D and WebGL2 renderers.
+ */
+export function computeLayerSignature(
+  document: Document,
+  ignoreActiveLayerPixels: boolean,
+): number {
+  let hash = FNV_OFFSET_BASIS;
+  const layers = document.layers;
+  const activeLayerId = document.activeLayerId;
+
+  for (let i = 0; i < layers.length; i++) {
+    const layer = layers[i];
+    hash = hashString(hash, layer.id);
+    hash = hashNumber(hash, layer.visible ? 1 : 0);
+    hash = hashNumber(hash, layer.clipped ? 1 : 0);
+    if (!(ignoreActiveLayerPixels && layer.id === activeLayerId)) {
+      hash = hashNumber(hash, layer.dirtyVersion);
+    }
+    hash = hashNumber(hash, Math.round(layer.opacity * 1000));
+    hash = hashNumber(hash, BLEND_MODES.indexOf(layer.blend));
+  }
+
+  hash = hashNumber(hash, document.transformVersion);
+  hash = hashNumber(hash, document.externalPixelVersion);
+  return hashString(hash, activeLayerId);
 }
 
 function hashNumber(hash: number, value: number): number {
@@ -1380,7 +1404,7 @@ function antsPointKey(x: number, y: number): number {
   return Math.round(x * 2) * ANT_KEY_BASE + Math.round(y * 2);
 }
 
-function buildAntsLoops(outline: Float32Array): AntsLoop[] {
+export function buildAntsLoops(outline: Float32Array): AntsLoop[] {
   const segmentCount = Math.floor(outline.length / 4);
   if (segmentCount === 0) return [];
 
