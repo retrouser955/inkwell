@@ -1,3 +1,4 @@
+import { isAppleMobileWeb } from "./displayScale";
 import type { BlendMode } from "./layer";
 import type { Document, Layer } from "./document";
 import type { Rect } from "./history";
@@ -13,6 +14,8 @@ import type { FloatingSelection } from "./selection/transform";
 import type { Mat2D, Viewport } from "./viewport";
 
 const TILE_SIZE = 256;
+/** Small pooled upload canvases keep tiny stroke updates from uploading a full tile. */
+const SCRATCH_SIZES = [8, 16, 32, 64, 128, 256] as const;
 const CONTEXT_OPTIONS: WebGLContextAttributes = {
   alpha: false,
   antialias: false,
@@ -317,6 +320,11 @@ interface LayerGpu {
   target: DocTexture;
   canvas: OffscreenCanvas;
   version: number;
+}
+
+interface UploadScratch {
+  canvas: HTMLCanvasElement;
+  context: CanvasRenderingContext2D;
 }
 
 interface LayerUniforms {
@@ -847,12 +855,14 @@ export class WebGL2Renderer implements Renderer {
   private floatingCanvas: OffscreenCanvas | null = null;
 
   /**
-   * Hidden HTML canvas used as the WebGL texture upload source. WebKit has
-   * long-standing issues treating OffscreenCanvas as a TexImageSource (stale
-   * or skipped updates), while HTMLCanvasElement uploads are reliable.
+   * Hidden HTML canvases used as WebGL texture upload sources, pooled by size.
+   * WebKit has long-standing issues treating OffscreenCanvas as a
+   * TexImageSource (stale or skipped updates), while HTMLCanvasElement uploads
+   * are reliable. Small dirty stroke rectangles use a matching small scratch
+   * canvas instead of uploading a full 256 px tile each frame.
    */
-  private readonly uploadCanvas: HTMLCanvasElement;
-  private readonly uploadContext: CanvasRenderingContext2D;
+  private readonly uploadScratch = new Map<number, UploadScratch>();
+  private readonly partialScreen: boolean;
   private readonly emptyPixel = new Uint8Array(4);
 
   private thumbnailCanvas: OffscreenCanvas | null = null;
@@ -922,7 +932,16 @@ export class WebGL2Renderer implements Renderer {
     document: Document,
     viewport: Viewport,
   ) {
-    const gl = canvas.getContext("webgl2", CONTEXT_OPTIONS);
+    // Apple mobile WebKit clears unpreserved WebGL buffers after compositing,
+    // so preserve the drawing buffer there to allow partial dirty-rect screen
+    // repaints during strokes. Chromium keeps the cheaper full-screen redraw.
+    this.partialScreen = isAppleMobileWeb();
+    const gl = canvas.getContext(
+      "webgl2",
+      this.partialScreen
+        ? { ...CONTEXT_OPTIONS, preserveDrawingBuffer: true }
+        : CONTEXT_OPTIONS,
+    );
     if (!gl) throw new Error("WebGL2 is not available.");
 
     this.canvas = canvas;
@@ -947,20 +966,14 @@ export class WebGL2Renderer implements Renderer {
     if (typeof globalThis.document === "undefined") {
       throw new Error("WebGL upload scratch canvas is not available.");
     }
-    const uploadCanvas = globalThis.document.createElement("canvas");
-    uploadCanvas.width = TILE_SIZE;
-    uploadCanvas.height = TILE_SIZE;
-    uploadCanvas.setAttribute("aria-hidden", "true");
-    uploadCanvas.style.cssText =
-      "position:fixed;left:-10000px;top:0;width:1px;height:1px;opacity:0;pointer-events:none;";
-    globalThis.document.body?.appendChild(uploadCanvas);
-    const uploadContext = uploadCanvas.getContext("2d");
-    if (!uploadContext) {
-      uploadCanvas.remove();
-      throw new Error("WebGL upload scratch canvas is not available.");
+    for (const size of SCRATCH_SIZES) {
+      const scratch = this.createUploadScratch(size);
+      if (!scratch) {
+        this.releaseUploadScratch();
+        throw new Error("WebGL upload scratch canvas is not available.");
+      }
+      this.uploadScratch.set(size, scratch);
     }
-    this.uploadCanvas = uploadCanvas;
-    this.uploadContext = uploadContext;
 
     this.initGpu();
 
@@ -1131,9 +1144,7 @@ export class WebGL2Renderer implements Renderer {
     this.thumbnailWidth = 0;
     this.thumbnailHeight = 0;
 
-    this.uploadCanvas.remove();
-    this.uploadCanvas.width = 1;
-    this.uploadCanvas.height = 1;
+    this.releaseUploadScratch();
 
     if (this.canvas.width > 1) this.canvas.width = 1;
     if (this.canvas.height > 1) this.canvas.height = 1;
@@ -1506,13 +1517,40 @@ export class WebGL2Renderer implements Renderer {
 
   // ---------------------------------------------------------- texture uploads
 
+  private createUploadScratch(size: number): UploadScratch | null {
+    const document = globalThis.document;
+    if (!document) return null;
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    canvas.setAttribute("aria-hidden", "true");
+    canvas.style.cssText =
+      "position:fixed;left:-10000px;top:0;width:1px;height:1px;opacity:0;pointer-events:none;";
+    document.body?.appendChild(canvas);
+    const context = canvas.getContext("2d");
+    if (!context) {
+      canvas.remove();
+      return null;
+    }
+    return { canvas, context };
+  }
+
+  private releaseUploadScratch(): void {
+    for (const scratch of this.uploadScratch.values()) {
+      scratch.canvas.remove();
+      scratch.canvas.width = 1;
+      scratch.canvas.height = 1;
+    }
+    this.uploadScratch.clear();
+  }
+
   private prepareUpload(gl: WebGL2RenderingContext): void {
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
   }
 
-  private resetUploadScratch(): void {
-    const ctx = this.uploadContext;
+  private resetUploadScratch(scratch: UploadScratch): void {
+    const ctx = scratch.context;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
@@ -1531,17 +1569,13 @@ export class WebGL2Renderer implements Renderer {
     textureHeight = this.padHeight,
   ): void {
     if (canvas.width <= 0 || canvas.height <= 0) return;
+    const scratch = this.uploadScratch.get(TILE_SIZE);
+    if (!scratch) return;
     const gl = this.gl;
     this.prepareUpload(gl);
-    const ctx = this.uploadContext;
-    this.resetUploadScratch();
-    if (
-      this.uploadCanvas.width !== TILE_SIZE ||
-      this.uploadCanvas.height !== TILE_SIZE
-    ) {
-      this.uploadCanvas.width = TILE_SIZE;
-      this.uploadCanvas.height = TILE_SIZE;
-    }
+    const ctx = scratch.context;
+    this.resetUploadScratch(scratch);
+
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, texture);
     for (let ty = 0; ty < textureHeight; ty += TILE_SIZE) {
@@ -1571,7 +1605,7 @@ export class WebGL2Renderer implements Renderer {
           ty,
           gl.RGBA,
           gl.UNSIGNED_BYTE,
-          this.uploadCanvas,
+          scratch.canvas,
         );
       }
     }
@@ -1591,32 +1625,37 @@ export class WebGL2Renderer implements Renderer {
     const bottom = Math.min(this.docHeight, Math.ceil(y + height));
     if (right <= left || bottom <= top) return;
 
+    // Pick the smallest pooled scratch canvas that covers the dirty rectangle,
+    // then upload aligned tiles of that size. Most stroke frames touch only a
+    // small patch, avoiding a full 256x256 canvas upload every frame.
+    const maxSpan = Math.max(right - left, bottom - top);
+    let tileSize: number = SCRATCH_SIZES[0];
+    for (let i = 1; i < SCRATCH_SIZES.length; i++) {
+      tileSize = SCRATCH_SIZES[i];
+      if (tileSize >= maxSpan) break;
+    }
+    const scratch = this.uploadScratch.get(tileSize);
+    if (!scratch) return;
+
     const gl = this.gl;
     this.prepareUpload(gl);
-    const ctx = this.uploadContext;
-    this.resetUploadScratch();
-    if (
-      this.uploadCanvas.width !== TILE_SIZE ||
-      this.uploadCanvas.height !== TILE_SIZE
-    ) {
-      this.uploadCanvas.width = TILE_SIZE;
-      this.uploadCanvas.height = TILE_SIZE;
-    }
+    const ctx = scratch.context;
+    this.resetUploadScratch(scratch);
 
-    const tileX0 = Math.floor(left / TILE_SIZE) * TILE_SIZE;
-    const tileY0 = Math.floor(top / TILE_SIZE) * TILE_SIZE;
-    const tileX1 = Math.ceil(right / TILE_SIZE) * TILE_SIZE;
-    const tileY1 = Math.ceil(bottom / TILE_SIZE) * TILE_SIZE;
+    const tileX0 = Math.floor(left / tileSize) * tileSize;
+    const tileY0 = Math.floor(top / tileSize) * tileSize;
+    const tileX1 = Math.ceil(right / tileSize) * tileSize;
+    const tileY1 = Math.ceil(bottom / tileSize) * tileSize;
 
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, texture);
-    for (let ty = tileY0; ty < tileY1; ty += TILE_SIZE) {
-      for (let tx = tileX0; tx < tileX1; tx += TILE_SIZE) {
-        ctx.clearRect(0, 0, TILE_SIZE, TILE_SIZE);
+    for (let ty = tileY0; ty < tileY1; ty += tileSize) {
+      for (let tx = tileX0; tx < tileX1; tx += tileSize) {
+        ctx.clearRect(0, 0, tileSize, tileSize);
         const sx0 = Math.max(tx, 0);
         const sy0 = Math.max(ty, 0);
-        const sx1 = Math.min(tx + TILE_SIZE, canvas.width);
-        const sy1 = Math.min(ty + TILE_SIZE, canvas.height);
+        const sx1 = Math.min(tx + tileSize, canvas.width);
+        const sy1 = Math.min(ty + tileSize, canvas.height);
         if (sx1 > sx0 && sy1 > sy0) {
           ctx.drawImage(
             canvas,
@@ -1637,7 +1676,7 @@ export class WebGL2Renderer implements Renderer {
           ty,
           gl.RGBA,
           gl.UNSIGNED_BYTE,
-          this.uploadCanvas,
+          scratch.canvas,
         );
       }
     }
@@ -2221,12 +2260,36 @@ export class WebGL2Renderer implements Renderer {
     const dpr = this.devicePixelRatio;
     const m = this.viewport.matrix;
 
-    // The default WebGL drawing buffer is not preserved after compositing
-    // when preserveDrawingBuffer is false. WebKit clears it between frames, so
-    // a partial screen repaint would leave the untouched area black. Redraw the
-    // full screen from the GPU-composited document texture every frame; the
-    // document composite itself is still updated only for dirty regions.
-    this.drawFullScreen(context);
+    // On Apple mobile WebKit the drawing buffer is created with
+    // preserveDrawingBuffer: true, so partial dirty-rect screen repaints are
+    // safe and avoid redrawing the whole viewport (plus the shadow shader)
+    // on every stroke frame. Other WebGL contexts keep the full-screen redraw
+    // from the cached composite.
+    const canPartial =
+      this.partialScreen &&
+      this.finalComposite !== null &&
+      this.screenFrameValid &&
+      !this.compositeFullDirty &&
+      this.docDirtyValid &&
+      this.frameA === m.a &&
+      this.frameB === m.b &&
+      this.frameC === m.c &&
+      this.frameD === m.d &&
+      this.frameE === m.e &&
+      this.frameF === m.f &&
+      this.frameDpr === dpr &&
+      this.frameScreenWidth === this.screenWidth &&
+      this.frameScreenHeight === this.screenHeight &&
+      this.frameDocWidth === this.docWidth &&
+      this.frameDocHeight === this.docHeight &&
+      this.canvas.width > 0 &&
+      this.canvas.height > 0;
+
+    if (canPartial) {
+      this.drawPartialScreen(context);
+    } else {
+      this.drawFullScreen(context);
+    }
     const drawEnd = perf.enabled ? performance.now() : 0;
 
     this.docDirtyValid = false;
@@ -2250,7 +2313,7 @@ export class WebGL2Renderer implements Renderer {
 
     if (perf.enabled) {
       perf.recordFrame(
-        false,
+        canPartial,
         perfStart,
         drawStart,
         drawEnd,
@@ -2271,6 +2334,63 @@ export class WebGL2Renderer implements Renderer {
 
     this.drawShadow(gl, true);
     gl.disable(gl.SCISSOR_TEST);
+    this.drawCompositeQuad(gl);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.disable(gl.BLEND);
+  }
+
+  private drawPartialScreen(gl: WebGL2RenderingContext): void {
+    const m = this.viewport.matrix;
+    const left = Math.max(0, Math.floor(this.docDirtyMinX) - 1);
+    const top = Math.max(0, Math.floor(this.docDirtyMinY) - 1);
+    const right = Math.min(
+      this.docWidth,
+      Math.ceil(this.docDirtyMaxX) + 1,
+    );
+    const bottom = Math.min(
+      this.docHeight,
+      Math.ceil(this.docDirtyMaxY) + 1,
+    );
+    if (right <= left || bottom <= top) return;
+
+    const x0 = m.a * left + m.c * top + m.e;
+    const y0 = m.b * left + m.d * top + m.f;
+    const x1 = m.a * right + m.c * top + m.e;
+    const y1 = m.b * right + m.d * top + m.f;
+    const x2 = m.a * right + m.c * bottom + m.e;
+    const y2 = m.b * right + m.d * bottom + m.f;
+    const x3 = m.a * left + m.c * bottom + m.e;
+    const y3 = m.b * left + m.d * bottom + m.f;
+    const pad = 2;
+    const minScreenX = Math.min(x0, x1, x2, x3) - pad;
+    const minScreenY = Math.min(y0, y1, y2, y3) - pad;
+    const maxScreenX = Math.max(x0, x1, x2, x3) + pad;
+    const maxScreenY = Math.max(y0, y1, y2, y3) + pad;
+    const scaleX = this.canvas.width / this.screenWidth;
+    const scaleY = this.canvas.height / this.screenHeight;
+    const minX = Math.max(0, Math.floor(minScreenX * scaleX));
+    const minY = Math.max(0, Math.floor(minScreenY * scaleY));
+    const maxX = Math.min(
+      this.canvas.width,
+      Math.ceil(maxScreenX * scaleX),
+    );
+    const maxY = Math.min(
+      this.canvas.height,
+      Math.ceil(maxScreenY * scaleY),
+    );
+    if (maxX <= minX || maxY <= minY) return;
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(minX, this.canvas.height - maxY, maxX - minX, maxY - minY);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.DEPTH_TEST);
+    gl.colorMask(true, true, true, true);
+    gl.clearColor(BACKGROUND_R, BACKGROUND_G, BACKGROUND_B, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    this.drawShadow(gl, false);
     this.drawCompositeQuad(gl);
     gl.disable(gl.SCISSOR_TEST);
     gl.disable(gl.BLEND);

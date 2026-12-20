@@ -29,6 +29,7 @@
   import { perf } from "$lib/engine/perf";
   import { loadFromBytes } from "$lib/engine/project/deserialize";
   import { saveToBytes } from "$lib/engine/project/serialize";
+  import { effectiveDevicePixelRatio } from "$lib/engine/displayScale";
   import type { Renderer } from "$lib/engine/renderer";
   import { createRenderer } from "$lib/engine/rendererFactory";
   import { SelectTool } from "$lib/engine/selection/selectTool";
@@ -177,7 +178,7 @@
     const bounds = overlay.getBoundingClientRect();
     const cssWidth = Math.max(1, bounds.width || window.innerWidth);
     const cssHeight = Math.max(1, bounds.height || window.innerHeight);
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = effectiveDevicePixelRatio();
 
     overlay.width = Math.max(1, Math.round(cssWidth * dpr));
     overlay.height = Math.max(1, Math.round(cssHeight * dpr));
@@ -195,7 +196,7 @@
     const context = overlay.getContext("2d");
     if (!context) return;
 
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = effectiveDevicePixelRatio();
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.clearRect(0, 0, overlay.width, overlay.height);
     context.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -413,7 +414,7 @@
     const doc = current.document;
     const layer = doc.activeLayer;
     const canvas = canvasElement;
-    const dpr = typeof window === "undefined" ? 1 : window.devicePixelRatio || 1;
+    const dpr = typeof window === "undefined" ? 1 : effectiveDevicePixelRatio();
     const view = typeof window === "undefined" ? "" : `${window.innerWidth}x${window.innerHeight} css`;
     return (
       `${current.renderer.backend} · doc ${doc.width}x${doc.height} · ${doc.layers.length} layers · zoom ${current.viewport.zoom.toFixed(2)} · ` +
@@ -1011,7 +1012,7 @@
       renderer.resize(
         screenWidth,
         screenHeight,
-        window.devicePixelRatio || 1,
+        effectiveDevicePixelRatio(),
       );
       resizeRopeOverlay();
 
