@@ -4,6 +4,33 @@ import { BLEND_MODES, blendToCompositeOperation } from "./layer";
 import { perf } from "./perf";
 import type { Viewport } from "./viewport";
 
+/**
+ * Optional GPU live-stroke preview provided by a renderer. The brush engine
+ * feeds packed stamp parameters during a stroke and commits the accumulated
+ * pixels back into the CPU stroke buffer on pointer-up.
+ */
+export interface StrokePreviewSink {
+  begin(): void;
+  addStamp(
+    tipCanvas: OffscreenCanvas,
+    tipKey: string,
+    tipSize: number,
+    docX: number,
+    docY: number,
+    drawWidth: number,
+    drawHeight: number,
+    cos: number,
+    sin: number,
+    flow: number,
+    red: number,
+    green: number,
+    blue: number,
+  ): void;
+  /** Copies the GPU stroke inside `rect` into `targetCanvas`'s 2D context. */
+  finishInto(rect: Rect, targetCanvas: OffscreenCanvas): boolean;
+  cancel(): void;
+}
+
 export interface Renderer {
   readonly backend: "canvas2d" | "webgl2";
   resize(
@@ -25,6 +52,8 @@ export interface Renderer {
     width: number,
     height: number,
   ): ImageData | null;
+  /** Optional GPU live-stroke stamp sink; Canvas2D renderers omit it. */
+  createStrokeSink?(): StrokePreviewSink | null;
   destroy(): void;
 }
 

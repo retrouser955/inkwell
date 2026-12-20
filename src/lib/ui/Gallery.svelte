@@ -1110,8 +1110,9 @@
 
         {#if largeCanvas}
           <p class="warning">
-            Large canvas: every layer uses about {memoryLabel}. Drawing and
-            saving may be slower.
+            Large canvas: every layer uses about {memoryLabel} of CPU/GPU
+            memory. On tablets, GPU texture and memory limits may cap usable
+            layers or make drawing and saving slower.
           </p>
         {/if}
 

@@ -13,6 +13,7 @@ import { StrokeEntry } from "./history";
 import type { History, Rect } from "./history";
 import { markLayerDirty } from "./layer";
 import { perf } from "./perf";
+import type { StrokePreviewSink } from "./renderer";
 import type { StabilizerSettings } from "./stabilizer";
 
 export type BrushMode = "brush" | "eraser";
@@ -22,6 +23,8 @@ const MIN_SPACING = 0.5;
 const FOLLOW_ANGLE_SMOOTHING = 0.2;
 const DIRECT_TEMP_PADDING = 4;
 const BLUR_STRENGTH_RATIO = 0.15;
+const REPLAY_STRIDE = 10;
+const REPLAY_INITIAL_STAMPS = 2048;
 
 const blurFilterCache: string[] = [];
 
@@ -42,7 +45,17 @@ export class BrushEngine {
   private readonly onChange: () => void;
   private readonly onNotice: (message: string) => void;
   private readonly onStrokeCommit: () => void;
+  private readonly strokeSink: StrokePreviewSink | null;
   private readonly strokeContext: OffscreenCanvasRenderingContext2D;
+  private gpuPreviewActive = false;
+  private replayStamps = new Float32Array(
+    REPLAY_INITIAL_STAMPS * REPLAY_STRIDE,
+  );
+  private replayCount = 0;
+  private replayInitialTip: TipMask | null = null;
+  private replayCurrentTip: TipMask | null = null;
+  private readonly replayTipChanges: Array<{ at: number; mask: TipMask }> =
+    [];
   private grainedContext: OffscreenCanvasRenderingContext2D | null = null;
   private clippedContext: OffscreenCanvasRenderingContext2D | null = null;
   private cachedLayerCanvas: OffscreenCanvas | null = null;
@@ -119,6 +132,7 @@ export class BrushEngine {
     onChange: () => void,
     onNotice: (message: string) => void,
     onStrokeCommit: () => void = () => {},
+    strokeSink: StrokePreviewSink | null = null,
   ) {
     const strokeContext = document.strokeCanvas.getContext("2d");
     if (!strokeContext) {
@@ -138,6 +152,7 @@ export class BrushEngine {
     this.onChange = onChange;
     this.onNotice = onNotice;
     this.onStrokeCommit = onStrokeCommit;
+    this.strokeSink = strokeSink;
     this.strokeContext = strokeContext;
   }
 
@@ -213,6 +228,18 @@ export class BrushEngine {
       this.prepareDirectStroke();
     } else {
       this.prepareGrain();
+    }
+
+    this.gpuPreviewActive = false;
+    if (
+      this.strokeSink !== null &&
+      this.directTool === null &&
+      !this.grainActive &&
+      this.document.selection.isEmpty()
+    ) {
+      this.gpuPreviewActive = true;
+      this.clearGpuReplay();
+      this.strokeSink.begin();
     }
 
     this.stamp(docX, docY, this.previousPressure, tiltX, tiltY);
@@ -324,6 +351,24 @@ export class BrushEngine {
     const directTool = this.directTool !== null;
     let committed = false;
 
+    if (this.gpuPreviewActive) {
+      this.gpuPreviewActive = false;
+      const rawRect = this.strokeRect();
+      let copied = false;
+      if (rawRect && this.strokeSink) {
+        copied = this.strokeSink.finishInto(rawRect, this.document.strokeCanvas);
+      } else {
+        this.strokeSink?.cancel();
+      }
+      if (copied) {
+        this.clearGpuReplay();
+      } else {
+        // Context lost or readback unavailable: rebuild the stroke buffer
+        // from the recorded stamp parameters so the commit still succeeds.
+        this.replayGpuStrokeToCanvas();
+      }
+    }
+
     if (directTool) {
       this.finishDirectStroke();
     } else {
@@ -345,6 +390,12 @@ export class BrushEngine {
    */
   cancel(): boolean {
     if (!this.active) return false;
+
+    if (this.gpuPreviewActive) {
+      this.gpuPreviewActive = false;
+      this.strokeSink?.cancel();
+      this.clearGpuReplay();
+    }
 
     const layer = this.document.activeLayer;
 
@@ -660,6 +711,44 @@ export class BrushEngine {
       return;
     }
 
+    if (this.gpuPreviewActive && this.strokeSink) {
+      const flow = this.effectiveFlow(pressure);
+      const cos = Math.cos(rotation);
+      const sin = Math.sin(rotation);
+      const drawHeight = effectiveSize;
+      const drawWidth = effectiveSize * roundness;
+      const ink = this.color;
+      this.strokeSink.addStamp(
+        mask.canvas,
+        mask.key,
+        mask.size,
+        stampDocX,
+        stampDocY,
+        drawWidth,
+        drawHeight,
+        cos,
+        sin,
+        flow,
+        ink.r,
+        ink.g,
+        ink.b,
+      );
+      this.recordReplayStamp(
+        mask,
+        stampDocX,
+        stampDocY,
+        drawWidth,
+        drawHeight,
+        cos,
+        sin,
+        flow,
+        ink.r,
+        ink.g,
+        ink.b,
+      );
+      return;
+    }
+
     const tint = this.tintedTip(mask);
     const scale = effectiveSize / mask.size;
     const drawHeight = tint.height * scale;
@@ -691,6 +780,130 @@ export class BrushEngine {
       context.setTransform(1, 0, 0, 1, 0, 0);
     }
     context.globalAlpha = 1;
+  }
+
+  private clearGpuReplay(): void {
+    this.replayCount = 0;
+    this.replayInitialTip = null;
+    this.replayCurrentTip = null;
+    this.replayTipChanges.length = 0;
+  }
+
+  private recordReplayStamp(
+    mask: TipMask,
+    docX: number,
+    docY: number,
+    drawWidth: number,
+    drawHeight: number,
+    cos: number,
+    sin: number,
+    flow: number,
+    red: number,
+    green: number,
+    blue: number,
+  ): void {
+    if (this.replayInitialTip === null) {
+      this.replayInitialTip = mask;
+      this.replayCurrentTip = mask;
+    } else if (this.replayCurrentTip !== mask) {
+      this.replayTipChanges.push({ at: this.replayCount, mask });
+      this.replayCurrentTip = mask;
+    }
+
+    const needed = (this.replayCount + 1) * REPLAY_STRIDE;
+    if (needed > this.replayStamps.length) {
+      let size = this.replayStamps.length;
+      while (size < needed) size *= 2;
+      const next = new Float32Array(size);
+      next.set(this.replayStamps.subarray(0, this.replayCount * REPLAY_STRIDE));
+      this.replayStamps = next;
+    }
+
+    const base = this.replayCount * REPLAY_STRIDE;
+    const data = this.replayStamps;
+    data[base] = docX;
+    data[base + 1] = docY;
+    data[base + 2] = drawWidth;
+    data[base + 3] = drawHeight;
+    data[base + 4] = cos;
+    data[base + 5] = sin;
+    data[base + 6] = flow;
+    data[base + 7] = red;
+    data[base + 8] = green;
+    data[base + 9] = blue;
+    this.replayCount++;
+  }
+
+  private replayGpuStrokeToCanvas(): void {
+    const initialTip = this.replayInitialTip;
+    const count = this.replayCount;
+    const data = this.replayStamps;
+    const changes = this.replayTipChanges;
+    if (count === 0 || initialTip === null) {
+      this.clearGpuReplay();
+      return;
+    }
+
+    const context = this.strokeContext;
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.globalAlpha = 1;
+    context.globalCompositeOperation = "source-over";
+    context.imageSmoothingEnabled = true;
+
+    let tip = initialTip;
+    let changeIndex = 0;
+    let currentCss = "";
+    let tint: OffscreenCanvas | null = null;
+
+    for (let i = 0; i < count; i++) {
+      while (changeIndex < changes.length && changes[changeIndex].at === i) {
+        tip = changes[changeIndex].mask;
+        changeIndex++;
+        currentCss = "";
+        tint = null;
+      }
+
+      const base = i * REPLAY_STRIDE;
+      const docX = data[base];
+      const docY = data[base + 1];
+      const drawWidth = data[base + 2];
+      const drawHeight = data[base + 3];
+      const cos = data[base + 4];
+      const sin = data[base + 5];
+      const flow = clamp01(data[base + 6]);
+      const r = Math.round(data[base + 7]);
+      const g = Math.round(data[base + 8]);
+      const b = Math.round(data[base + 9]);
+      const css = `rgb(${r}, ${g}, ${b})`;
+      if (tint === null || css !== currentCss) {
+        currentCss = css;
+        tint = getTintedTip(tip, css);
+      }
+
+      context.globalAlpha = flow;
+      if (cos === 1 && sin === 0) {
+        context.drawImage(
+          tint,
+          docX - drawWidth * 0.5,
+          docY - drawHeight * 0.5,
+          drawWidth,
+          drawHeight,
+        );
+      } else {
+        context.setTransform(cos, sin, -sin, cos, docX, docY);
+        context.drawImage(
+          tint,
+          -drawWidth * 0.5,
+          -drawHeight * 0.5,
+          drawWidth,
+          drawHeight,
+        );
+        context.setTransform(1, 0, 0, 1, 0, 0);
+      }
+    }
+    context.globalAlpha = 1;
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    this.clearGpuReplay();
   }
 
   private prepareDirectStroke(): void {
