@@ -8,6 +8,7 @@ import type { BlendMode, Layer } from "./layer";
 import {
   compositeDocument,
   createCompositeBuffers,
+  releaseCanvas,
 } from "./renderer";
 import type { CompositeBuffers } from "./renderer";
 import { fitPlacement } from "./importImage";
@@ -93,6 +94,8 @@ export class Document {
   /** Bumped on any floating matrix change so the renderer recomposites. */
   transformVersion = 0;
   strokeActive = false;
+  /** Bumped at every stroke start so GPU renderers can clear stale previews. */
+  strokeGeneration = 0;
   strokeGrained = false;
   strokeClipped = false;
   strokeOpacity = 1;
@@ -116,6 +119,15 @@ export class Document {
    * flattening the stack again.
    */
   compositeCanvasProvider: (() => OffscreenCanvas | null) | null = null;
+  /**
+   * Optional GPU-renderer thumbnail provider. Returns a small canvas holding
+   * the flattened document scaled to `maxSize` without allocating a
+   * document-sized Canvas2D composite. The returned canvas is owned by the
+   * provider and reused on later calls.
+   */
+  compositeThumbnailProvider:
+    | ((maxSize: number) => OffscreenCanvas | null)
+    | null = null;
 
   private history: History | null = null;
   private readonly changeListeners = new Set<() => void>();
@@ -264,6 +276,7 @@ export class Document {
     this.pixelListeners.clear();
     this.history = null;
     this.compositeCanvasProvider = null;
+    this.compositeThumbnailProvider = null;
     this.selection.dispose();
 
     if (this.floatingSelection) {
@@ -647,6 +660,7 @@ export class Document {
         }
 
         this.selection.replaceMask(mask, newBounds);
+        releaseCanvas(mask);
 
         if (maskRect && selectionContext) {
           maskAfter = selectionContext.getImageData(
@@ -1197,6 +1211,7 @@ export class Document {
       : "source-over";
     context.drawImage(fill, rect.x, rect.y);
     context.restore();
+    releaseCanvas(fill);
     markLayerDirty(layer);
     this.notifyPixelsChanged(layer.id, rect);
 
@@ -1390,6 +1405,7 @@ export class Document {
     const newMask = new OffscreenCanvas(this.width, this.height);
     const newMaskContext = newMask.getContext("2d");
     if (!newMaskContext) {
+      releaseCanvas(newMask);
       this.removeLayerObject(layer.id);
       this.activeLayerId = this.fallbackActiveId(previousActiveId);
       return false;
@@ -1421,6 +1437,7 @@ export class Document {
       : null;
 
     this.selection.replaceMask(newMask, newMaskBounds);
+    releaseCanvas(newMask);
 
     const maskAfter = maskRect
       ? this.selection.mask
@@ -1750,6 +1767,8 @@ export class Document {
     const newMask = new OffscreenCanvas(this.width, this.height);
     const newMaskContext = newMask.getContext("2d");
     if (!croppedMaskContext || !newMaskContext) {
+      releaseCanvas(croppedMask);
+      releaseCanvas(newMask);
       this.cancelTransform();
       return;
     }
@@ -1776,6 +1795,7 @@ export class Document {
       matrix.f,
     );
     newMaskContext.drawImage(croppedMask, 0, 0);
+    releaseCanvas(croppedMask);
 
     const newMaskBounds = scanMaskBounds(newMask, newBounds);
     const maskUnion = clampRect(
@@ -1791,6 +1811,7 @@ export class Document {
       this.height,
     );
     if (!maskUnion) {
+      releaseCanvas(newMask);
       this.cancelTransform();
       return;
     }
@@ -1802,6 +1823,7 @@ export class Document {
       maskUnion.height,
     );
     this.selection.replaceMask(newMask, newMaskBounds);
+    releaseCanvas(newMask);
 
     this.pushHistory(
       new TransformEntry(

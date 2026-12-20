@@ -5,6 +5,7 @@ import { perf } from "./perf";
 import type { Viewport } from "./viewport";
 
 export interface Renderer {
+  readonly backend: "canvas2d" | "webgl2";
   resize(
     screenWidth: number,
     screenHeight: number,
@@ -13,19 +14,30 @@ export interface Renderer {
   markDirty(): void;
   /** Flattened document composite, recomposited if it is stale. */
   getCompositeCanvas(): OffscreenCanvas | null;
+  /**
+   * Optional direct readback for renderers whose composite lives on the GPU.
+   * Returns straight-alpha pixels in a `width x height` ImageData; pixels
+   * outside the document are transparent.
+   */
+  readCompositeRegion?(
+    docX: number,
+    docY: number,
+    width: number,
+    height: number,
+  ): ImageData | null;
   destroy(): void;
 }
 
 const BACKGROUND_COLOR = "#2b2b2b";
 const SHADOW_BLUR = 24;
 const SHADOW_OFFSET_Y = 8;
-const PIXELATED_ZOOM = 2;
+export const PIXELATED_ZOOM = 2;
 const ANTS_DASH_LENGTH = 4;
 const ANTS_TICK_MS = 100;
 const ANTS_OFFSET_CYCLE = 8;
 const ANTS_CULL_PADDING = 8;
 
-interface AntsLoop {
+export interface AntsLoop {
   points: Float32Array;
   minDocX: number;
   minDocY: number;
@@ -187,8 +199,19 @@ function drawGroup(
       return;
     }
 
-    // A solo layer with an in-progress stroke or floating transform is
-    // combined on a temp copy so opacity and blend apply once.
+    // With normal blending and full opacity the cleared target *is* the temp
+    // copy: draw the layer and its live stroke/floating pixels straight into
+    // it. This skips a document-sized scratch canvas (significant under
+    // WebKit's canvas memory cap) and one cross-canvas blit per stroke frame.
+    if (base.blend === "normal" && base.opacity >= 1) {
+      drawContent(target, base.canvas, 1, "normal", area);
+      if (baseHasStroke) drawActiveStroke(document, target, base, area);
+      if (baseHasFloating) drawFloating(floating, target, area);
+      return;
+    }
+
+    // Otherwise combine the solo layer on a temp copy so opacity and blend
+    // apply once.
     const layerScratch = buffers.getLayer();
     if (!layerScratch) return;
     const layerContext = layerScratch.context;
@@ -371,6 +394,7 @@ function clearArea(
  * cached result.
  */
 export class Canvas2DRenderer implements Renderer {
+  readonly backend = "canvas2d" as const;
   private readonly canvas: HTMLCanvasElement;
   private readonly context: CanvasRenderingContext2D;
   private readonly document: Document;
@@ -457,6 +481,9 @@ export class Canvas2DRenderer implements Renderer {
         this.onVisibilityChange,
       );
     }
+    if (typeof window !== "undefined") {
+      window.addEventListener("pageshow", this.onPageShow);
+    }
   }
 
   resize(
@@ -528,10 +555,16 @@ export class Canvas2DRenderer implements Renderer {
         this.onVisibilityChange,
       );
     }
+    if (typeof window !== "undefined") {
+      window.removeEventListener("pageshow", this.onPageShow);
+    }
 
     if (this.document.compositeCanvasProvider === this.provideCompositeCanvas) {
       this.document.compositeCanvasProvider = null;
     }
+    // Shrink replaced backing stores immediately. iOS/iPadOS WebKit keeps
+    // canvas memory until GC otherwise, which counts toward its per-page cap.
+    releaseCanvas(this.documentCanvas);
     this.documentCanvas = null;
     this.documentContext = null;
     this.buffers?.dispose();
@@ -541,6 +574,7 @@ export class Canvas2DRenderer implements Renderer {
     this.screenFrameValid = false;
     this.docDirtyValid = false;
     this.compositeFullDirty = true;
+    releaseCanvas(this.shadowCanvas);
     this.shadowCanvas = null;
     this.shadowContext = null;
     this.shadowKeyDpr = 0;
@@ -548,8 +582,32 @@ export class Canvas2DRenderer implements Renderer {
 
   private readonly onVisibilityChange = () => {
     this.syncAntsTimer();
+    if (
+      typeof globalThis.document === "undefined" ||
+      globalThis.document.visibilityState === "visible"
+    ) {
+      this.invalidateAfterResume();
+    }
     this.markDirty();
   };
+
+  private readonly onPageShow = () => {
+    this.invalidateAfterResume();
+    this.markDirty();
+  };
+
+  /**
+   * WebKit can discard canvas backing stores while a page is hidden or in the
+   * background. Drop every cached frame so the next draw rebuilds the composite
+   * from the layer canvases instead of presenting a cleared cache as black.
+   */
+  private invalidateAfterResume(): void {
+    this.compositeValid = false;
+    this.compositeFullDirty = true;
+    this.docDirtyValid = false;
+    this.screenFrameValid = false;
+    this.previewActive = false;
+  }
 
   private readonly antsTick = () => {
     if (
@@ -1077,6 +1135,7 @@ export class Canvas2DRenderer implements Renderer {
         this.shadowCanvas.width !== pixelWidth ||
         this.shadowCanvas.height !== pixelHeight
       ) {
+        releaseCanvas(this.shadowCanvas);
         this.shadowCanvas = new OffscreenCanvas(pixelWidth, pixelHeight);
         this.shadowContext = this.shadowCanvas.getContext("2d");
       }
@@ -1152,6 +1211,7 @@ export class Canvas2DRenderer implements Renderer {
       return true;
     }
 
+    releaseCanvas(this.documentCanvas);
     this.documentCanvas = new OffscreenCanvas(width, height);
     this.documentContext = this.documentCanvas.getContext("2d");
     this.buffers?.dispose();
@@ -1287,26 +1347,37 @@ export class Canvas2DRenderer implements Renderer {
   }
 
   private layerSignature(ignoreActiveLayerPixels: boolean): number {
-    let hash = FNV_OFFSET_BASIS;
-    const layers = this.document.layers;
-    const activeLayerId = this.document.activeLayerId;
-
-    for (let i = 0; i < layers.length; i++) {
-      const layer = layers[i];
-      hash = hashString(hash, layer.id);
-      hash = hashNumber(hash, layer.visible ? 1 : 0);
-      hash = hashNumber(hash, layer.clipped ? 1 : 0);
-      if (!(ignoreActiveLayerPixels && layer.id === activeLayerId)) {
-        hash = hashNumber(hash, layer.dirtyVersion);
-      }
-      hash = hashNumber(hash, Math.round(layer.opacity * 1000));
-      hash = hashNumber(hash, BLEND_MODES.indexOf(layer.blend));
-    }
-
-    hash = hashNumber(hash, this.document.transformVersion);
-    hash = hashNumber(hash, this.document.externalPixelVersion);
-    return hashString(hash, activeLayerId);
+    return computeLayerSignature(this.document, ignoreActiveLayerPixels);
   }
+}
+
+/**
+ * Hashes layer properties, order, active target, and pixel versions read by
+ * the compositor. Shared by the Canvas2D and WebGL2 renderers.
+ */
+export function computeLayerSignature(
+  document: Document,
+  ignoreActiveLayerPixels: boolean,
+): number {
+  let hash = FNV_OFFSET_BASIS;
+  const layers = document.layers;
+  const activeLayerId = document.activeLayerId;
+
+  for (let i = 0; i < layers.length; i++) {
+    const layer = layers[i];
+    hash = hashString(hash, layer.id);
+    hash = hashNumber(hash, layer.visible ? 1 : 0);
+    hash = hashNumber(hash, layer.clipped ? 1 : 0);
+    if (!(ignoreActiveLayerPixels && layer.id === activeLayerId)) {
+      hash = hashNumber(hash, layer.dirtyVersion);
+    }
+    hash = hashNumber(hash, Math.round(layer.opacity * 1000));
+    hash = hashNumber(hash, BLEND_MODES.indexOf(layer.blend));
+  }
+
+  hash = hashNumber(hash, document.transformVersion);
+  hash = hashNumber(hash, document.externalPixelVersion);
+  return hashString(hash, activeLayerId);
 }
 
 function hashNumber(hash: number, value: number): number {
@@ -1333,7 +1404,7 @@ function antsPointKey(x: number, y: number): number {
   return Math.round(x * 2) * ANT_KEY_BASE + Math.round(y * 2);
 }
 
-function buildAntsLoops(outline: Float32Array): AntsLoop[] {
+export function buildAntsLoops(outline: Float32Array): AntsLoop[] {
   const segmentCount = Math.floor(outline.length / 4);
   if (segmentCount === 0) return [];
 
@@ -1430,4 +1501,11 @@ function buildAntsLoops(outline: Float32Array): AntsLoop[] {
 
 function clamp01(value: number): number {
   return value < 0 ? 0 : value > 1 ? 1 : value;
+}
+
+/** Frees an offscreen canvas backing store now instead of waiting for GC. */
+export function releaseCanvas(canvas: OffscreenCanvas | null): void {
+  if (!canvas) return;
+  canvas.width = 1;
+  canvas.height = 1;
 }
