@@ -2140,30 +2140,12 @@ export class WebGL2Renderer implements Renderer {
     const dpr = this.devicePixelRatio;
     const m = this.viewport.matrix;
 
-    const canPartial =
-      this.finalComposite !== null &&
-      this.screenFrameValid &&
-      !this.compositeFullDirty &&
-      this.docDirtyValid &&
-      this.frameA === m.a &&
-      this.frameB === m.b &&
-      this.frameC === m.c &&
-      this.frameD === m.d &&
-      this.frameE === m.e &&
-      this.frameF === m.f &&
-      this.frameDpr === dpr &&
-      this.frameScreenWidth === this.screenWidth &&
-      this.frameScreenHeight === this.screenHeight &&
-      this.frameDocWidth === this.docWidth &&
-      this.frameDocHeight === this.docHeight &&
-      this.canvas.width > 0 &&
-      this.canvas.height > 0;
-
-    if (canPartial) {
-      this.drawPartialScreen(context);
-    } else {
-      this.drawFullScreen(context);
-    }
+    // The default WebGL drawing buffer is not preserved after compositing
+    // when preserveDrawingBuffer is false. WebKit clears it between frames, so
+    // a partial screen repaint would leave the untouched area black. Redraw the
+    // full screen from the GPU-composited document texture every frame; the
+    // document composite itself is still updated only for dirty regions.
+    this.drawFullScreen(context);
     const drawEnd = perf.enabled ? performance.now() : 0;
 
     this.docDirtyValid = false;
@@ -2187,7 +2169,7 @@ export class WebGL2Renderer implements Renderer {
 
     if (perf.enabled) {
       perf.recordFrame(
-        canPartial,
+        false,
         perfStart,
         drawStart,
         drawEnd,
@@ -2208,63 +2190,6 @@ export class WebGL2Renderer implements Renderer {
 
     this.drawShadow(gl, true);
     gl.disable(gl.SCISSOR_TEST);
-    this.drawCompositeQuad(gl);
-    gl.disable(gl.SCISSOR_TEST);
-    gl.disable(gl.BLEND);
-  }
-
-  private drawPartialScreen(gl: WebGL2RenderingContext): void {
-    const m = this.viewport.matrix;
-    const left = Math.max(0, Math.floor(this.docDirtyMinX) - 1);
-    const top = Math.max(0, Math.floor(this.docDirtyMinY) - 1);
-    const right = Math.min(
-      this.docWidth,
-      Math.ceil(this.docDirtyMaxX) + 1,
-    );
-    const bottom = Math.min(
-      this.docHeight,
-      Math.ceil(this.docDirtyMaxY) + 1,
-    );
-    if (right <= left || bottom <= top) return;
-
-    const x0 = m.a * left + m.c * top + m.e;
-    const y0 = m.b * left + m.d * top + m.f;
-    const x1 = m.a * right + m.c * top + m.e;
-    const y1 = m.b * right + m.d * top + m.f;
-    const x2 = m.a * right + m.c * bottom + m.e;
-    const y2 = m.b * right + m.d * bottom + m.f;
-    const x3 = m.a * left + m.c * bottom + m.e;
-    const y3 = m.b * left + m.d * bottom + m.f;
-    const pad = 2;
-    const minScreenX = Math.min(x0, x1, x2, x3) - pad;
-    const minScreenY = Math.min(y0, y1, y2, y3) - pad;
-    const maxScreenX = Math.max(x0, x1, x2, x3) + pad;
-    const maxScreenY = Math.max(y0, y1, y2, y3) + pad;
-    const scaleX = this.canvas.width / this.screenWidth;
-    const scaleY = this.canvas.height / this.screenHeight;
-    const minX = Math.max(0, Math.floor(minScreenX * scaleX));
-    const minY = Math.max(0, Math.floor(minScreenY * scaleY));
-    const maxX = Math.min(
-      this.canvas.width,
-      Math.ceil(maxScreenX * scaleX),
-    );
-    const maxY = Math.min(
-      this.canvas.height,
-      Math.ceil(maxScreenY * scaleY),
-    );
-    if (maxX <= minX || maxY <= minY) return;
-
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-    gl.enable(gl.SCISSOR_TEST);
-    gl.scissor(minX, this.canvas.height - maxY, maxX - minX, maxY - minY);
-    gl.disable(gl.BLEND);
-    gl.disable(gl.DEPTH_TEST);
-    gl.colorMask(true, true, true, true);
-    gl.clearColor(BACKGROUND_R, BACKGROUND_G, BACKGROUND_B, 1);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-
-    this.drawShadow(gl, false);
     this.drawCompositeQuad(gl);
     gl.disable(gl.SCISSOR_TEST);
     gl.disable(gl.BLEND);
