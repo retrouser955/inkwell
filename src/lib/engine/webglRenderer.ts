@@ -846,8 +846,13 @@ export class WebGL2Renderer implements Renderer {
   private floatingRef: FloatingSelection | null = null;
   private floatingCanvas: OffscreenCanvas | null = null;
 
-  private readonly uploadCanvas: OffscreenCanvas;
-  private readonly uploadContext: OffscreenCanvasRenderingContext2D;
+  /**
+   * Hidden HTML canvas used as the WebGL texture upload source. WebKit has
+   * long-standing issues treating OffscreenCanvas as a TexImageSource (stale
+   * or skipped updates), while HTMLCanvasElement uploads are reliable.
+   */
+  private readonly uploadCanvas: HTMLCanvasElement;
+  private readonly uploadContext: CanvasRenderingContext2D;
   private readonly emptyPixel = new Uint8Array(4);
 
   private thumbnailCanvas: OffscreenCanvas | null = null;
@@ -939,11 +944,22 @@ export class WebGL2Renderer implements Renderer {
     this.shadowDocSize[0] = this.docWidth;
     this.shadowDocSize[1] = this.docHeight;
 
-    this.uploadCanvas = new OffscreenCanvas(TILE_SIZE, TILE_SIZE);
-    const uploadContext = this.uploadCanvas.getContext("2d");
-    if (!uploadContext) {
+    if (typeof globalThis.document === "undefined") {
       throw new Error("WebGL upload scratch canvas is not available.");
     }
+    const uploadCanvas = globalThis.document.createElement("canvas");
+    uploadCanvas.width = TILE_SIZE;
+    uploadCanvas.height = TILE_SIZE;
+    uploadCanvas.setAttribute("aria-hidden", "true");
+    uploadCanvas.style.cssText =
+      "position:fixed;left:-10000px;top:0;width:1px;height:1px;opacity:0;pointer-events:none;";
+    globalThis.document.body?.appendChild(uploadCanvas);
+    const uploadContext = uploadCanvas.getContext("2d");
+    if (!uploadContext) {
+      uploadCanvas.remove();
+      throw new Error("WebGL upload scratch canvas is not available.");
+    }
+    this.uploadCanvas = uploadCanvas;
     this.uploadContext = uploadContext;
 
     this.initGpu();
@@ -1114,6 +1130,10 @@ export class WebGL2Renderer implements Renderer {
     this.thumbnailTarget = null;
     this.thumbnailWidth = 0;
     this.thumbnailHeight = 0;
+
+    this.uploadCanvas.remove();
+    this.uploadCanvas.width = 1;
+    this.uploadCanvas.height = 1;
 
     if (this.canvas.width > 1) this.canvas.width = 1;
     if (this.canvas.height > 1) this.canvas.height = 1;
@@ -1491,24 +1511,70 @@ export class WebGL2Renderer implements Renderer {
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
   }
 
+  private resetUploadScratch(): void {
+    const ctx = this.uploadContext;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+    ctx.imageSmoothingEnabled = false;
+  }
+
+  /**
+   * Uploads the whole source into a padded target texture as 256 px tiles
+   * through the hidden HTML scratch canvas. Tiles outside the source clear the
+   * corresponding padding/stale area (including reused floating textures).
+   */
   private uploadWholeCanvas(
     texture: WebGLTexture,
     canvas: OffscreenCanvas,
+    textureWidth = this.padWidth,
+    textureHeight = this.padHeight,
   ): void {
     if (canvas.width <= 0 || canvas.height <= 0) return;
     const gl = this.gl;
     this.prepareUpload(gl);
+    const ctx = this.uploadContext;
+    this.resetUploadScratch();
+    if (
+      this.uploadCanvas.width !== TILE_SIZE ||
+      this.uploadCanvas.height !== TILE_SIZE
+    ) {
+      this.uploadCanvas.width = TILE_SIZE;
+      this.uploadCanvas.height = TILE_SIZE;
+    }
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.texSubImage2D(
-      gl.TEXTURE_2D,
-      0,
-      0,
-      0,
-      gl.RGBA,
-      gl.UNSIGNED_BYTE,
-      canvas,
-    );
+    for (let ty = 0; ty < textureHeight; ty += TILE_SIZE) {
+      for (let tx = 0; tx < textureWidth; tx += TILE_SIZE) {
+        ctx.clearRect(0, 0, TILE_SIZE, TILE_SIZE);
+        const sx0 = tx;
+        const sy0 = ty;
+        const sx1 = Math.min(tx + TILE_SIZE, canvas.width);
+        const sy1 = Math.min(ty + TILE_SIZE, canvas.height);
+        if (sx1 > sx0 && sy1 > sy0) {
+          ctx.drawImage(
+            canvas,
+            sx0,
+            sy0,
+            sx1 - sx0,
+            sy1 - sy0,
+            0,
+            0,
+            sx1 - sx0,
+            sy1 - sy0,
+          );
+        }
+        gl.texSubImage2D(
+          gl.TEXTURE_2D,
+          0,
+          tx,
+          ty,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          this.uploadCanvas,
+        );
+      }
+    }
   }
 
   private uploadRegion(
@@ -1528,10 +1594,14 @@ export class WebGL2Renderer implements Renderer {
     const gl = this.gl;
     this.prepareUpload(gl);
     const ctx = this.uploadContext;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.globalAlpha = 1;
-    ctx.globalCompositeOperation = "source-over";
-    ctx.imageSmoothingEnabled = false;
+    this.resetUploadScratch();
+    if (
+      this.uploadCanvas.width !== TILE_SIZE ||
+      this.uploadCanvas.height !== TILE_SIZE
+    ) {
+      this.uploadCanvas.width = TILE_SIZE;
+      this.uploadCanvas.height = TILE_SIZE;
+    }
 
     const tileX0 = Math.floor(left / TILE_SIZE) * TILE_SIZE;
     const tileY0 = Math.floor(top / TILE_SIZE) * TILE_SIZE;
@@ -1659,20 +1729,27 @@ export class WebGL2Renderer implements Renderer {
     }
 
     if (canvas.width <= 0 || canvas.height <= 0) return;
+    const textureWidth = padSize(canvas.width);
+    const textureHeight = padSize(canvas.height);
     if (
       !this.floatingTarget ||
-      this.floatingTargetWidth !== canvas.width ||
-      this.floatingTargetHeight !== canvas.height
+      this.floatingTargetWidth !== textureWidth ||
+      this.floatingTargetHeight !== textureHeight
     ) {
       if (this.floatingTarget) {
         this.releaseTexture(this.floatingTarget.texture);
       }
-      const texture = this.createTexture(canvas.width, canvas.height);
+      const texture = this.createTexture(textureWidth, textureHeight);
       this.floatingTarget = { texture };
-      this.floatingTargetWidth = canvas.width;
-      this.floatingTargetHeight = canvas.height;
+      this.floatingTargetWidth = textureWidth;
+      this.floatingTargetHeight = textureHeight;
     }
-    this.uploadWholeCanvas(this.floatingTarget.texture, canvas);
+    this.uploadWholeCanvas(
+      this.floatingTarget.texture,
+      canvas,
+      textureWidth,
+      textureHeight,
+    );
     this.floatingRef = floating;
     this.floatingCanvas = canvas;
   }
@@ -1903,7 +1980,11 @@ export class WebGL2Renderer implements Renderer {
         this.floatInv[8] = 1;
       }
       gl.uniformMatrix3fv(u.floatInv, false, this.floatInv);
-      gl.uniform2f(u.floatSize, floating.width, floating.height);
+      gl.uniform2f(
+        u.floatSize,
+        this.floatingTargetWidth,
+        this.floatingTargetHeight,
+      );
       gl.uniform1i(
         u.floatNearest,
         floating.isIntegerTranslation() ? 1 : 0,
