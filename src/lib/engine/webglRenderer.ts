@@ -9,6 +9,7 @@ import {
   computeLayerSignature,
   type AntsLoop,
   type Renderer,
+  type StrokePreviewSink,
 } from "./renderer";
 import type { FloatingSelection } from "./selection/transform";
 import type { Mat2D, Viewport } from "./viewport";
@@ -308,6 +309,66 @@ void main() {
 }
 `;
 
+const STAMP_VERTEX_SHADER = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec2 aCenter;
+layout(location = 1) in vec2 aHalfSize;
+layout(location = 2) in vec2 aRotation;
+layout(location = 3) in float aFlow;
+layout(location = 4) in vec3 aColor;
+
+uniform vec2 uPadSize;
+
+out vec2 vTipUv;
+out float vFlow;
+out vec3 vColor;
+
+void main() {
+  vec2 corner =
+    vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1)) * 2.0 - 1.0;
+  vec2 local = corner * aHalfSize;
+  vec2 rotated = vec2(
+    local.x * aRotation.x - local.y * aRotation.y,
+    local.x * aRotation.y + local.y * aRotation.x
+  );
+  vec2 doc = aCenter + rotated;
+  gl_Position = vec4(
+    doc.x / uPadSize.x * 2.0 - 1.0,
+    doc.y / uPadSize.y * 2.0 - 1.0,
+    0.0,
+    1.0
+  );
+  vTipUv = corner * 0.5 + 0.5;
+  vFlow = aFlow;
+  vColor = aColor;
+}
+`;
+
+const STAMP_FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+
+uniform sampler2D uTip;
+
+in vec2 vTipUv;
+in float vFlow;
+in vec3 vColor;
+
+out vec4 outColor;
+
+void main() {
+  float mask = texture(uTip, vTipUv).a;
+  float alpha = mask * vFlow;
+  if (alpha <= 0.0001) discard;
+  outColor = vec4(vColor * alpha, alpha);
+}
+`;
+
+/** Floats per GPU stamp instance: center, half size, rotation, flow, color. */
+const STAMP_STRIDE = 10;
+const STAMP_CAPACITY = 8192;
+const TIP_TEXTURE_CACHE_LIMIT = 64;
+
 interface DocTexture {
   texture: WebGLTexture;
 }
@@ -376,6 +437,17 @@ interface OverlayUniforms {
   viewport: WebGLUniformLocation | null;
 }
 
+interface StampUniforms {
+  tip: WebGLUniformLocation | null;
+  padSize: WebGLUniformLocation | null;
+}
+
+interface TipTextureEntry {
+  texture: WebGLTexture;
+  canvas: OffscreenCanvas;
+  size: number;
+}
+
 interface GpuPrograms {
   layer: WebGLProgram;
   layerU: LayerUniforms;
@@ -387,6 +459,8 @@ interface GpuPrograms {
   thumbnailU: ThumbnailUniforms;
   overlay: WebGLProgram;
   overlayU: OverlayUniforms;
+  stamp: WebGLProgram;
+  stampU: StampUniforms;
 }
 
 function padSize(value: number): number {
@@ -842,6 +916,22 @@ export class WebGL2Renderer implements Renderer {
   private overlayBufferBytes = 0;
   private emptyTexture: WebGLTexture | null = null;
 
+  private stampVao: WebGLVertexArrayObject | null = null;
+  private stampBuffer: WebGLBuffer | null = null;
+  private readonly stampData = new Float32Array(STAMP_CAPACITY * STAMP_STRIDE);
+  private stampCount = 0;
+  private stampMinX = 0;
+  private stampMinY = 0;
+  private stampMaxX = 0;
+  private stampMaxY = 0;
+  private stampBoundsValid = false;
+  private gpuStrokeActive = false;
+  private gpuStampTip: TipTextureEntry | null = null;
+  private readonly tipTextures = new Map<string, TipTextureEntry>();
+  private readonly tipScratchCanvas: HTMLCanvasElement;
+  private readonly tipScratchContext: CanvasRenderingContext2D;
+  private readonly strokeSink: StrokePreviewSink;
+
   private compositeA: DocTarget | null = null;
   private compositeB: DocTarget | null = null;
   private scratchA: DocTarget | null = null;
@@ -917,6 +1007,9 @@ export class WebGL2Renderer implements Renderer {
 
   private strokeGeneration = -1;
   private contextLost = false;
+  private contextLossCount = 0;
+  /** Dirty rect of the layer changed by a just-committed GPU stroke. */
+  private pendingCommitUpload: { layerId: string; rect: Rect } | null = null;
 
   private readonly builder = new OverlayBuilder();
   private readonly previewScratch = new Float32Array(PREVIEW_SCRATCH_POINTS);
@@ -974,6 +1067,28 @@ export class WebGL2Renderer implements Renderer {
       }
       this.uploadScratch.set(size, scratch);
     }
+
+    const tipScratch = globalThis.document.createElement("canvas");
+    tipScratch.width = 8;
+    tipScratch.height = 8;
+    tipScratch.setAttribute("aria-hidden", "true");
+    tipScratch.style.cssText =
+      "position:fixed;left:-10000px;top:0;width:1px;height:1px;opacity:0;pointer-events:none;";
+    globalThis.document.body?.appendChild(tipScratch);
+    const tipScratchContext = tipScratch.getContext("2d");
+    if (!tipScratchContext) {
+      tipScratch.remove();
+      this.releaseUploadScratch();
+      throw new Error("WebGL tip scratch canvas is not available.");
+    }
+    this.tipScratchCanvas = tipScratch;
+    this.tipScratchContext = tipScratchContext;
+    this.strokeSink = {
+      begin: this.beginGpuStroke,
+      addStamp: this.addGpuStamp,
+      finishInto: this.finishGpuStrokeInto,
+      cancel: this.cancelGpuStroke,
+    };
 
     this.initGpu();
 
@@ -1145,6 +1260,11 @@ export class WebGL2Renderer implements Renderer {
     this.thumbnailHeight = 0;
 
     this.releaseUploadScratch();
+    this.tipTextures.clear();
+    this.gpuStampTip = null;
+    this.tipScratchCanvas.remove();
+    this.tipScratchCanvas.width = 1;
+    this.tipScratchCanvas.height = 1;
 
     if (this.canvas.width > 1) this.canvas.width = 1;
     if (this.canvas.height > 1) this.canvas.height = 1;
@@ -1197,9 +1317,50 @@ export class WebGL2Renderer implements Renderer {
     this.thumbnailHeight = 0;
     this.thumbnailImage = null;
     this.strokeGeneration = -1;
+    this.pendingCommitUpload = null;
+    this.stampCount = 0;
+    this.stampBoundsValid = false;
+    this.gpuStrokeActive = false;
+    this.gpuStampTip = null;
+    this.tipTextures.clear();
 
     this.initOverlayGpu(gl);
+    this.initStampGpu(gl);
     this.setSamplerUnits();
+  }
+
+  private initStampGpu(gl: WebGL2RenderingContext): void {
+    if (this.stampBuffer) gl.deleteBuffer(this.stampBuffer);
+    if (this.stampVao) gl.deleteVertexArray(this.stampVao);
+    this.stampBuffer = null;
+    this.stampVao = null;
+
+    const vao = gl.createVertexArray();
+    const buffer = gl.createBuffer();
+    if (!vao || !buffer) {
+      throw new Error("Could not create WebGL stamp buffers.");
+    }
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, this.stampData.byteLength, gl.DYNAMIC_DRAW);
+
+    const stride = STAMP_STRIDE * 4;
+    const attributes: Array<[number, number, number]> = [
+      [0, 2, 0],
+      [1, 2, 8],
+      [2, 2, 16],
+      [3, 1, 24],
+      [4, 3, 28],
+    ];
+    for (const [location, size, offset] of attributes) {
+      gl.enableVertexAttribArray(location);
+      gl.vertexAttribPointer(location, size, gl.FLOAT, false, stride, offset);
+      gl.vertexAttribDivisor(location, 1);
+    }
+    gl.bindVertexArray(null);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    this.stampVao = vao;
+    this.stampBuffer = buffer;
   }
 
   private initOverlayGpu(gl: WebGL2RenderingContext): void {
@@ -1282,6 +1443,10 @@ export class WebGL2Renderer implements Renderer {
 
     gl.useProgram(programs.overlay);
     gl.uniform2f(programs.overlayU.viewport, 1, 1);
+
+    gl.useProgram(programs.stamp);
+    gl.uniform1i(programs.stampU.tip, 0);
+    gl.uniform2f(programs.stampU.padSize, this.padWidth, this.padHeight);
     gl.useProgram(null);
   }
 
@@ -1311,6 +1476,7 @@ export class WebGL2Renderer implements Renderer {
       OVERLAY_VERTEX_SHADER,
       OVERLAY_FRAGMENT_SHADER,
     );
+    const stamp = linkProgram(gl, STAMP_VERTEX_SHADER, STAMP_FRAGMENT_SHADER);
 
     return {
       layer,
@@ -1361,6 +1527,11 @@ export class WebGL2Renderer implements Renderer {
       overlay,
       overlayU: {
         viewport: uniformLoc(gl, overlay, "uViewport"),
+      },
+      stamp,
+      stampU: {
+        tip: uniformLoc(gl, stamp, "uTip"),
+        padSize: uniformLoc(gl, stamp, "uPadSize"),
       },
     };
   }
@@ -1453,6 +1624,11 @@ export class WebGL2Renderer implements Renderer {
     this.thumbnailHeight = 0;
     this.releaseTexture(this.emptyTexture);
     this.emptyTexture = null;
+    for (const tip of this.tipTextures.values()) {
+      gl.deleteTexture(tip.texture);
+    }
+    this.tipTextures.clear();
+    this.gpuStampTip = null;
 
     if (this.programs) {
       const p = this.programs;
@@ -1461,14 +1637,22 @@ export class WebGL2Renderer implements Renderer {
       gl.deleteProgram(p.shadow);
       gl.deleteProgram(p.thumbnail);
       gl.deleteProgram(p.overlay);
+      gl.deleteProgram(p.stamp);
     }
     if (this.overlayBuffer) gl.deleteBuffer(this.overlayBuffer);
     if (this.overlayVao) gl.deleteVertexArray(this.overlayVao);
     if (this.emptyVao) gl.deleteVertexArray(this.emptyVao);
+    if (this.stampBuffer) gl.deleteBuffer(this.stampBuffer);
+    if (this.stampVao) gl.deleteVertexArray(this.stampVao);
     this.overlayBuffer = null;
     this.overlayVao = null;
     this.overlayBufferBytes = 0;
     this.emptyVao = null;
+    this.stampBuffer = null;
+    this.stampVao = null;
+    this.stampCount = 0;
+    this.stampBoundsValid = false;
+    this.gpuStrokeActive = false;
   }
 
   // ------------------------------------------------------------- context/life
@@ -1476,7 +1660,13 @@ export class WebGL2Renderer implements Renderer {
   private readonly onContextLost = (event: Event) => {
     event.preventDefault();
     this.contextLost = true;
+    this.contextLossCount++;
     this.stopAntsTimer();
+    this.document.emitNotice(
+      this.contextLossCount >= 2
+        ? "Graphics unavailable — reload if this persists"
+        : "Graphics paused — restoring...",
+    );
   };
 
   private readonly onContextRestored = () => {
@@ -1486,6 +1676,9 @@ export class WebGL2Renderer implements Renderer {
     } catch (error) {
       console.error("[webgl] Could not restore WebGL resources:", error);
       return;
+    }
+    if (this.contextLossCount > 0) {
+      this.document.emitNotice("Graphics restored");
     }
     this.invalidateAfterResume();
     this.markDirty();
@@ -1682,6 +1875,283 @@ export class WebGL2Renderer implements Renderer {
     }
   }
 
+  // --------------------------------------------------- GPU live stroke preview
+
+  createStrokeSink(): StrokePreviewSink {
+    return this.strokeSink;
+  }
+
+  /** Uploads a tip mask canvas (white alpha shape) to a cached GPU texture. */
+  private getTipTexture(
+    tipKey: string,
+    tipCanvas: OffscreenCanvas,
+    tipSize: number,
+  ): TipTextureEntry {
+    const existing = this.tipTextures.get(tipKey);
+    if (
+      existing &&
+      existing.canvas === tipCanvas &&
+      existing.size === tipSize
+    ) {
+      return existing;
+    }
+
+    const gl = this.gl;
+    let entry = existing;
+    if (!entry) {
+      const texture = gl.createTexture();
+      if (!texture) throw new Error("Could not create a tip texture.");
+      entry = { texture, canvas: tipCanvas, size: tipSize };
+      this.tipTextures.set(tipKey, entry);
+      if (this.tipTextures.size > TIP_TEXTURE_CACHE_LIMIT) {
+        const oldestKey = this.tipTextures.keys().next().value;
+        if (oldestKey !== undefined && oldestKey !== tipKey) {
+          const oldest = this.tipTextures.get(oldestKey);
+          if (oldest) gl.deleteTexture(oldest.texture);
+          this.tipTextures.delete(oldestKey);
+        }
+      }
+    }
+
+    const scratch = this.tipScratchCanvas;
+    if (scratch.width !== tipSize || scratch.height !== tipSize) {
+      scratch.width = tipSize;
+      scratch.height = tipSize;
+    }
+    const ctx = this.tipScratchContext;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+    ctx.clearRect(0, 0, tipSize, tipSize);
+    ctx.drawImage(tipCanvas, 0, 0, tipSize, tipSize);
+
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, entry.texture);
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      scratch,
+    );
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    entry.canvas = tipCanvas;
+    entry.size = tipSize;
+    return entry;
+  }
+
+  private readonly beginGpuStroke = (): void => {
+    if (this.contextLost) return;
+    this.ensureStrokeTarget();
+    this.clearStrokeTarget();
+    this.strokeGeneration = this.document.strokeGeneration;
+    this.gpuStrokeActive = true;
+    this.stampCount = 0;
+    this.stampBoundsValid = false;
+    this.gpuStampTip = null;
+  };
+
+  private readonly addGpuStamp = (
+    tipCanvas: OffscreenCanvas,
+    tipKey: string,
+    tipSize: number,
+    docX: number,
+    docY: number,
+    drawWidth: number,
+    drawHeight: number,
+    cos: number,
+    sin: number,
+    flow: number,
+    red: number,
+    green: number,
+    blue: number,
+  ): void => {
+    if (!this.gpuStrokeActive || this.contextLost) return;
+
+    const tip = this.getTipTexture(tipKey, tipCanvas, tipSize);
+    if (tip !== this.gpuStampTip) {
+      if (this.stampCount > 0) this.flushGpuStamps();
+      this.gpuStampTip = tip;
+    }
+    if (this.stampCount >= STAMP_CAPACITY) this.flushGpuStamps();
+
+    const halfW = drawWidth * 0.5;
+    const halfH = drawHeight * 0.5;
+    const base = this.stampCount * STAMP_STRIDE;
+    const data = this.stampData;
+    data[base] = docX;
+    data[base + 1] = docY;
+    data[base + 2] = halfW;
+    data[base + 3] = halfH;
+    data[base + 4] = cos;
+    data[base + 5] = sin;
+    data[base + 6] = flow;
+    data[base + 7] = red / 255;
+    data[base + 8] = green / 255;
+    data[base + 9] = blue / 255;
+    this.stampCount++;
+
+    const extent = Math.sqrt(halfW * halfW + halfH * halfH) + 1;
+    const minX = docX - extent;
+    const minY = docY - extent;
+    const maxX = docX + extent;
+    const maxY = docY + extent;
+    if (!this.stampBoundsValid) {
+      this.stampMinX = minX;
+      this.stampMinY = minY;
+      this.stampMaxX = maxX;
+      this.stampMaxY = maxY;
+      this.stampBoundsValid = true;
+    } else {
+      if (minX < this.stampMinX) this.stampMinX = minX;
+      if (minY < this.stampMinY) this.stampMinY = minY;
+      if (maxX > this.stampMaxX) this.stampMaxX = maxX;
+      if (maxY > this.stampMaxY) this.stampMaxY = maxY;
+    }
+  };
+
+  private readonly flushGpuStamps = (): void => {
+    if (!this.gpuStrokeActive || this.stampCount === 0) return;
+    const programs = this.programs;
+    const tip = this.gpuStampTip;
+    if (!programs || !tip || this.contextLost) {
+      this.stampCount = 0;
+      this.stampBoundsValid = false;
+      return;
+    }
+
+    const gl = this.gl;
+    const target = this.ensureStrokeTarget();
+    const minX = clamp(Math.floor(this.stampMinX), 0, this.docWidth);
+    const minY = clamp(Math.floor(this.stampMinY), 0, this.docHeight);
+    const maxX = clamp(Math.ceil(this.stampMaxX), 0, this.docWidth);
+    const maxY = clamp(Math.ceil(this.stampMaxY), 0, this.docHeight);
+    const count = this.stampCount;
+    this.stampCount = 0;
+    this.stampBoundsValid = false;
+    if (maxX <= minX || maxY <= minY) return;
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+    gl.viewport(0, 0, this.padWidth, this.padHeight);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(minX, minY, maxX - minX, maxY - minY);
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.CULL_FACE);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.colorMask(true, true, true, true);
+    gl.useProgram(programs.stamp);
+    this.bindTex(0, tip.texture);
+    gl.bindVertexArray(this.stampVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.stampBuffer);
+    gl.bufferSubData(
+      gl.ARRAY_BUFFER,
+      0,
+      this.stampData,
+      0,
+      count * STAMP_STRIDE,
+    );
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+    gl.bindVertexArray(null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.disable(gl.BLEND);
+  };
+
+  private readonly cancelGpuStroke = (): void => {
+    this.gpuStrokeActive = false;
+    this.stampCount = 0;
+    this.stampBoundsValid = false;
+    this.gpuStampTip = null;
+  };
+
+  /**
+   * Reads the accumulated GPU stroke region back to straight-alpha pixels and
+   * writes it into the CPU stroke buffer so the existing history/commit path
+   * stays unchanged. Returns false if the readback could not be performed.
+   */
+  private readonly finishGpuStrokeInto = (
+    rect: Rect,
+    targetCanvas: OffscreenCanvas,
+  ): boolean => {
+    if (!this.gpuStrokeActive) return false;
+    this.flushGpuStamps();
+    const target = this.strokeTarget;
+    const gl = this.gl;
+    if (this.contextLost || !target) {
+      this.cancelGpuStroke();
+      return false;
+    }
+
+    const left = clamp(Math.floor(rect.x), 0, this.docWidth);
+    const top = clamp(Math.floor(rect.y), 0, this.docHeight);
+    const right = clamp(Math.ceil(rect.x + rect.width), 0, this.docWidth);
+    const bottom = clamp(Math.ceil(rect.y + rect.height), 0, this.docHeight);
+    const committedLayerId = this.document.activeLayerId;
+    this.cancelGpuStroke();
+    if (right <= left || bottom <= top) return true;
+
+    const width = right - left;
+    const height = bottom - top;
+    const needed = width * height * 4;
+    if (this.readBuffer.length < needed) {
+      this.readBuffer = new Uint8Array(needed);
+    }
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+    gl.readPixels(
+      left,
+      top,
+      width,
+      height,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      this.readBuffer,
+    );
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+    const image = new ImageData(width, height);
+    const src = this.readBuffer;
+    const dst = image.data;
+    for (let i = 0; i < needed; i += 4) {
+      const alpha = src[i + 3];
+      if (alpha === 0) {
+        dst[i] = 0;
+        dst[i + 1] = 0;
+        dst[i + 2] = 0;
+        dst[i + 3] = 0;
+      } else {
+        const scale = 255 / alpha;
+        dst[i] = Math.min(255, Math.round(src[i] * scale));
+        dst[i + 1] = Math.min(255, Math.round(src[i + 1] * scale));
+        dst[i + 2] = Math.min(255, Math.round(src[i + 2] * scale));
+        dst[i + 3] = alpha;
+      }
+    }
+
+    const context = targetCanvas.getContext("2d");
+    if (!context) return false;
+    context.save();
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.globalAlpha = 1;
+    context.globalCompositeOperation = "source-over";
+    context.putImageData(image, left, top);
+    context.restore();
+    // The brush commit draws the stroke into exactly this rectangle of the
+    // active layer, so the next sync can upload only this region.
+    this.pendingCommitUpload = {
+      layerId: committedLayerId,
+      rect: { x: left, y: top, width, height },
+    };
+    return true;
+  };
+
   private syncLayers(
     strokeDirty: Rect | null,
     activeStroke: boolean,
@@ -1690,15 +2160,17 @@ export class WebGL2Renderer implements Renderer {
     const layers = doc.layers;
 
     for (const id of this.layerGpus.keys()) {
-      let found = false;
+      let layer: Layer | null = null;
       for (let i = 0; i < layers.length; i++) {
         if (layers[i].id === id) {
-          found = true;
+          layer = layers[i];
           break;
         }
       }
-      if (!found) {
-        const entry = this.layerGpus.get(id);
+      const entry = this.layerGpus.get(id);
+      // Release GPU textures for removed or hidden layers immediately; they
+      // are re-uploaded from the canonical CPU layer canvas when shown again.
+      if (!layer || !layer.visible || (entry && entry.canvas !== layer.canvas)) {
         if (entry) this.releaseTexture(entry.target.texture);
         this.layerGpus.delete(id);
       }
@@ -1736,7 +2208,20 @@ export class WebGL2Renderer implements Renderer {
           strokeDirty.height,
         );
       } else if (!(activeStroke && layer.id === activeId)) {
-        this.uploadWholeCanvas(entry.target.texture, layer.canvas);
+        const pending = this.pendingCommitUpload;
+        if (pending && pending.layerId === layer.id) {
+          this.uploadRegion(
+            entry.target.texture,
+            layer.canvas,
+            pending.rect.x,
+            pending.rect.y,
+            pending.rect.width,
+            pending.rect.height,
+          );
+          this.pendingCommitUpload = null;
+        } else {
+          this.uploadWholeCanvas(entry.target.texture, layer.canvas);
+        }
       } else {
         continue;
       }
@@ -1862,6 +2347,7 @@ export class WebGL2Renderer implements Renderer {
     const doc = this.document;
 
     if (doc.strokeActive) {
+      if (this.gpuStrokeActive) this.flushGpuStamps();
       const baseSignature = computeLayerSignature(doc, true);
       const dirty = doc.consumeStrokeDirtyRect();
 
@@ -1871,7 +2357,7 @@ export class WebGL2Renderer implements Renderer {
       }
 
       this.syncLayers(dirty, true);
-      if (dirty !== null) {
+      if (dirty !== null && !this.gpuStrokeActive) {
         const target = this.ensureStrokeTarget();
         this.uploadRegion(
           target.texture,
@@ -1953,6 +2439,7 @@ export class WebGL2Renderer implements Renderer {
     this.compositeSignature = computeLayerSignature(doc, false);
     this.compositeBaseSignature = computeLayerSignature(doc, true);
     this.compositeValid = true;
+    this.pendingCommitUpload = null;
     this.rememberPreview();
   }
 

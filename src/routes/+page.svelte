@@ -926,6 +926,7 @@
       },
       showToast,
       () => recentColors.push(color.hex),
+      renderer.createStrokeSink?.() ?? null,
     );
 
     const eyedropper = new Eyedropper();
